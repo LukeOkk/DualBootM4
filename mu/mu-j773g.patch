@@ -1,0 +1,964 @@
+diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.dsc b/Platform/MacMini2024Pkg/MacMini2024.dsc
+--- a/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 14:39:51.450137758 -0300
++++ b/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 14:39:51.455148732 -0300
+@@ -27,6 +27,10 @@
+   # once T8132FamilyPkg's MemoryInitPeiLib calls NtasiDeriveWirelessReservation (integrator).
+   DEFINE NTASI_WIRELESS_DART_BASE = 0x490000000ULL
+   DEFINE NTASI_ENABLE_XHC2 = 1
++  # The Corsair NVMe behind the USB4 PCIe tunnel of rear port 1 (acio0/apciec0), brought up by
++  # aura and described in /chosen/aura,usb4-nvme-j773g-v1: J773gUsb4NvmeDxe registers it as a
++  # non-discoverable NVMe and the generic NvmExpressDxe drives it. Inert without the record.
++  DEFINE NTASI_ENABLE_USB4_NVME = TRUE
+   # The PIPE switch is a firmware capability, selected per build.
+   # With xhc2 on the switch finishes port 2; with it off, phase 1 finishes only
+   # the left boot-volume port 1. PlatformBuild.py supplies the value.
+@@ -236,6 +240,11 @@
+ 
+ [Components.common]
+ 
++!if $(NTASI_ENABLE_USB4_NVME) == TRUE
++  MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressDxe.inf
++  AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf
++!endif
++
+   J773gBoardPkg/AcpiTables/DeviceAcpiTables.inf
+   # The boot record of each attempt on the project ESP (aura docs/j773g-windows.md).
+   AppleSiliconPkg/Drivers/AuraBootLogDxe/AuraBootLogDxe.inf
+diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.fdf b/Platform/MacMini2024Pkg/MacMini2024.fdf
+--- a/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 14:39:51.476137795 -0300
++++ b/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 14:39:51.480857667 -0300
+@@ -165,8 +165,11 @@
+   # PCIe Support (required to bring up USB-A among other fun stuff)
+   #
+ 
+-  #NVMe Support
+-  #INF MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressDxe.inf
++  #NVMe Support: the USB4-tunnelled NVMe of rear port 1 (see MacMini2024.dsc)
++!if $(NTASI_ENABLE_USB4_NVME) == TRUE
++  INF MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressDxe.inf
++  INF AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf
++!endif
+ 
+   #
+   # Virtual Keyboard
+diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 14:39:51.502137831 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 14:39:51.507142861 -0300
+@@ -51,6 +51,10 @@
+ #include <Library/DebugLib.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/PcdLib.h>
++#include <Library/BaseLib.h>
++#include <Library/IoLib.h>
++#include <Library/DxeServicesTableLib.h>
++#include <Library/UefiBootServicesTableLib.h>
+ #endif
+ 
+ #define J773G_PCI_CHIP_ID         0x8132U
+@@ -982,6 +986,175 @@
+   return AmlFinish (&W);
+ }
+ 
++#if !defined (J773G_PCI_HOST_BUILD) || defined (J773G_U4_HOST_TEST)
++
++//
++// PCI1: the PCIe-C root of the rear-1 USB4 tunnel (/arm-io/apciec0, apciec,t8132), published only
++// when aura's /chosen/aura,usb4-nvme-j773g-v1 record (J773gUsb4NvmeDxe.c) is valid, matches the ADT,
++// and J773gUsb4NvmeDxe reserved the DART identity tables. Segment 1, _BBN 0, _CCA 1 (the DART maps
++// all DRAM IOVA = PA), _CRS = buses 0..BusMax + the 32-bit non-prefetchable window with its
++// translation (the only one aura assigns), _DSM 0 -> 0x21 and 5 -> 0 (keep aura's bridges and
++// BARs). No MSI frame: aura maps MSI data d -> AIC 1506 + d (MSIMAP identity, msimap_by_vector),
++// the bank AicHal already registers for PCI0. No _OSC, no _PRT, no power methods.
++//
++typedef struct {
++  UINT64    EcamBase;
++  UINT8     BusMax;
++  UINT64    Mmio32Pci;
++  UINT64    Mmio32Cpu;
++  UINT64    Mmio32Size;
++} J773G_U4_LAYOUT;
++
++STATIC
++VOID
++AmlPciFirmwareDsm (
++  IN OUT J773G_AML  *W
++  )
++{
++  STATIC CONST UINT8  PciFwUuid[16] = {
++    0xD0, 0x37, 0xC9, 0xE5, 0x53, 0x35, 0x7A, 0x4D,
++    0x91, 0x17, 0xEA, 0x4D, 0x19, 0xC3, 0x43, 0x4D
++  };
++  STATIC CONST UINT8  Supported[1] = { 0x21 };
++  STATIC CONST UINT8  None[1]      = { 0x00 };
++  UINTN               Method;
++  UINTN               IfUuid;
++  UINTN               IfFn;
++
++  AmlByte (W, 0x14);
++  Method = AmlOpen (W);
++  AmlChars (W, "_DSM", 4);
++  AmlByte (W, 0x04);
++  AmlByte (W, 0xA0);
++  IfUuid = AmlOpen (W);
++  AmlByte (W, 0x93);
++  AmlByte (W, 0x68);
++  AmlBuffer (W, PciFwUuid, sizeof (PciFwUuid));
++  AmlByte (W, 0xA0);
++  IfFn = AmlOpen (W);
++  AmlByte (W, 0x93);
++  AmlByte (W, 0x6A);
++  AmlInteger (W, 0);
++  AmlByte (W, 0xA4);
++  AmlBuffer (W, Supported, sizeof (Supported));
++  AmlClose (W, IfFn);
++  AmlByte (W, 0xA0);
++  IfFn = AmlOpen (W);
++  AmlByte (W, 0x93);
++  AmlByte (W, 0x6A);
++  AmlInteger (W, 5);
++  AmlByte (W, 0xA4);
++  AmlInteger (W, 0);
++  AmlClose (W, IfFn);
++  AmlClose (W, IfUuid);
++  AmlByte (W, 0xA4);
++  AmlBuffer (W, None, sizeof (None));
++  AmlClose (W, Method);
++}
++
++STATIC
++UINTN
++J773gU4BuildSsdt (
++  IN  CONST J773G_U4_LAYOUT  *L,
++  OUT UINT8                  *Buffer,
++  IN  UINTN                  Capacity
++  )
++{
++  J773G_AML  W = { Buffer, Capacity, 0, FALSE };
++  UINT8      Crs[16 + 46 + 2];
++  UINTN      Scope;
++  UINTN      Pci1;
++  UINTN      Index;
++
++  if (Buffer == NULL) {
++    return 0;
++  }
++
++  AmlHeader (&W, "SSDT", 2, "J773GU4P");
++  AmlByte (&W, 0x10);
++  Scope = AmlOpen (&W);
++  AmlChars (&W, "\\_SB_", 5);
++  AmlByte (&W, 0x5B);
++  AmlByte (&W, 0x82);
++  Pci1 = AmlOpen (&W);
++  AmlChars (&W, "PCI1", 4);
++  AmlNameDword (&W, "_HID", AmlEisaId ("PNP0A08"));
++  AmlNameDword (&W, "_CID", AmlEisaId ("PNP0A03"));
++  AmlNameInteger (&W, "_SEG", 1);
++  AmlNameInteger (&W, "_BBN", 0);
++  AmlNameString (&W, "_UID", "PCI1");
++  AmlNameInteger (&W, "_CCA", 1);
++  AmlNameInteger (&W, "_CBA", L->EcamBase);
++  Crs[0] = 0x88;
++  Crs[1] = 13;
++  Crs[2] = 0;
++  Crs[3] = 2;
++  Crs[4] = 0x0C;
++  Crs[5] = 0;
++  for (Index = 0; Index < 10; Index++) {
++    UINT16  Fields[5];
++
++    Fields[0]      = 0;
++    Fields[1]      = 0;
++    Fields[2]      = L->BusMax;
++    Fields[3]      = 0;
++    Fields[4]      = (UINT16)(L->BusMax + 1);
++    Crs[6 + Index] = (UINT8)(Fields[Index / 2] >> (8 * (Index % 2)));
++  }
++
++  AmlQWordMemory (Crs + 16, FALSE, L->Mmio32Pci, L->Mmio32Size, L->Mmio32Cpu - L->Mmio32Pci);
++  Crs[62] = 0x79;
++  Crs[63] = 0x00;
++  AmlByte (&W, 0x08);
++  AmlChars (&W, "_CRS", 4);
++  AmlBuffer (&W, Crs, sizeof (Crs));
++  AmlPciFirmwareDsm (&W);
++  AmlClose (&W, Pci1);
++  AmlClose (&W, Scope);
++  return AmlFinish (&W);
++}
++
++//
++// MCFG with segment 0 (PCI0, when published) and/or segment 1 (PCI1, when published).
++//
++STATIC
++UINTN
++J773gBuildMcfgSegments (
++  IN  CONST J773G_PCI_LAYOUT  *L0,          // NULL: no PCI0
++  IN  CONST J773G_U4_LAYOUT   *L1,          // NULL: no PCI1
++  OUT UINT8                   *Buffer,
++  IN  UINTN                   Capacity
++  )
++{
++  J773G_AML  W = { Buffer, Capacity, 0, FALSE };
++
++  if ((Buffer == NULL) || ((L0 == NULL) && (L1 == NULL))) {
++    return 0;
++  }
++
++  AmlHeader (&W, "MCFG", 1, "J773GMCF");
++  AmlLe (&W, 0, 8);
++  if (L0 != NULL) {
++    AmlLe (&W, L0->EcamBase, 8);
++    AmlLe (&W, 0, 2);
++    AmlByte (&W, L0->BusMin);
++    AmlByte (&W, L0->BusMax);
++    AmlLe (&W, 0, 4);
++  }
++
++  if (L1 != NULL) {
++    AmlLe (&W, L1->EcamBase, 8);
++    AmlLe (&W, 1, 2);
++    AmlByte (&W, 0);
++    AmlByte (&W, L1->BusMax);
++    AmlLe (&W, 0, 4);
++  }
++
++  return AmlFinish (&W);
++}
++
++#endif // !J773G_PCI_HOST_BUILD || J773G_U4_HOST_TEST
++
+ #if !defined (J773G_PCI_HOST_BUILD)
+ 
+ STATIC
+@@ -1000,6 +1173,199 @@
+   Blob->Size = (Value == NULL) ? 0 : Length;
+ }
+ 
++#define J773G_U4_PROPERTY      "aura,usb4-nvme-j773g-v1"
++#define J773G_U4_MAGIC         0x564E3455U   // "U4NV"
++#define J773G_U4_SIZE          48U
++#define J773G_U4_FLAGS         0x7U
++#define J773G_U4_BUS_MAX       0x7FU         // ADT bus-range [0, 128): 128 buses
++#define J773G_U4_TABLES_SIZE   0x1000000ULL  // aura's 16 MiB reservation for the identity tables
++
++//
++// Decode and cross-check the U4NV record against /arm-io/apciec0 and the UEFI memory map.
++//
++
++//
++// Exact size of aura's identity tables (aura j773g_usb4.c identity()): the L0 page, the L1 page,
++// then one L2 page per valid L1 entry, contiguous and in L1 order (32 MiB of DRAM per L2 page;
++// 16 GiB of DRAM -> 514 pages, about 8 MiB). PTE = ((PA >> 14) << 10) | valid. Any other shape
++// keeps the whole reservation.
++//
++STATIC
++UINT64
++J773gU4TablesExtent (
++  IN UINT64  Tables
++  )
++{
++  CONST UINT64  *L0 = (CONST UINT64 *)(UINTN)Tables;
++  CONST UINT64  *L1 = L0 + 2048;
++  UINTN         I;
++  UINTN         Count = 0;
++
++  for (I = 0; I < 2048; I++) {
++    if (((L0[I] & 1) != 0) && ((((L0[I] >> 10) & 0x3FFFFFFFULL) << 14) != Tables + SIZE_16KB)) {
++      return J773G_U4_TABLES_SIZE;
++    }
++  }
++
++  for (I = 0; I < 2048; I++) {
++    if ((L1[I] & 1) == 0) {
++      continue;
++    }
++
++    if ((((L1[I] >> 10) & 0x3FFFFFFFULL) << 14) != Tables + (2 + Count) * SIZE_16KB) {
++      return J773G_U4_TABLES_SIZE;
++    }
++
++    Count++;
++  }
++
++  return ((Count == 0) || ((Count + 2) * SIZE_16KB > J773G_U4_TABLES_SIZE)) ? J773G_U4_TABLES_SIZE : (Count + 2) * SIZE_16KB;
++}
++
++STATIC
++CONST CHAR8 *
++J773gU4Decode (
++  IN  dt_node_t        *Root,
++  IN  CONST J773G_PCI_BLOB  *ArmIoRanges,
++  OUT J773G_U4_LAYOUT  *Out
++  )
++{
++  J773G_PCI_BLOB                   Rec;
++  J773G_PCI_BLOB                   Compatible;
++  J773G_PCI_BLOB                   Reg;
++  J773G_PCI_BLOB                   Ranges;
++  UINT8                            Zeroed[J773G_U4_SIZE];
++  CONST UINT8                      *R;
++  UINT64                           Dart;
++  UINT32                           Sid;
++  UINT32                           Ttbr;
++  UINT64                           Tables;
++  UINTN                            Off;
++  BOOLEAN                          Have32 = FALSE;
++  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Gcd;
++  EFI_MEMORY_DESCRIPTOR            *Map = NULL;
++  EFI_MEMORY_DESCRIPTOR            *D;
++  UINTN                            MapSize = 0;
++  UINTN                            Key;
++  UINTN                            DescSize;
++  UINT32                           DescVersion;
++  EFI_STATUS                       Status;
++  BOOLEAN                          Reserved = FALSE;
++
++  J773gPciProp (dt_find (Root, "/chosen"), J773G_U4_PROPERTY, &Rec);
++  if (Rec.Data == NULL) {
++    return "no " J773G_U4_PROPERTY " record";
++  }
++
++  R = Rec.Data;
++  if ((Rec.Size != J773G_U4_SIZE) || (J773gPciLe32 (R) != J773G_U4_MAGIC) ||
++      ((R[4] | (R[5] << 8)) != 1) || ((R[6] | (R[7] << 8)) != J773G_U4_SIZE))
++  {
++    return "U4NV header";
++  }
++
++  CopyMem (Zeroed, R, J773G_U4_SIZE);
++  SetMem (Zeroed + 44, 4, 0);
++  if (J773gPciCrc32 (Zeroed, J773G_U4_SIZE) != J773gPciLe32 (R + 44)) {
++    return "U4NV CRC";
++  }
++
++  if (((R[22] | (R[23] << 8)) != J773G_U4_FLAGS)) {
++    return "U4NV flags";
++  }
++
++  Out->EcamBase = J773gPciLe64 (R + 24);
++  Dart          = J773gPciLe64 (R + 32);
++  Sid           = J773gPciLe32 (R + 40);
++  Out->BusMax   = J773G_U4_BUS_MAX;
++
++  J773gPciProp (dt_find (Root, "/arm-io/apciec0"), "compatible", &Compatible);
++  J773gPciProp (dt_find (Root, "/arm-io/apciec0"), "reg", &Reg);
++  J773gPciProp (dt_find (Root, "/arm-io/apciec0"), "ranges", &Ranges);
++  if ((Compatible.Data == NULL) || (Compatible.Size < 13) ||
++      (AsciiStrnCmp ((CONST CHAR8 *)Compatible.Data, "apciec,t8132", 13) != 0) ||
++      (Reg.Data == NULL) || (Reg.Size < 16) || (Ranges.Data == NULL) || ((Ranges.Size % 28) != 0))
++  {
++    return "ADT apciec0";
++  }
++
++  if ((J773gPciTranslate (ArmIoRanges, J773gPciLe64 (Reg.Data)) != Out->EcamBase) ||
++      (J773gPciLe64 (Reg.Data + 8) < ((UINT64)(J773G_U4_BUS_MAX + 1) << 20)) ||
++      ((Out->EcamBase & 0xFFFFFULL) != 0))
++  {
++    return "U4NV ECAM does not match apciec0 reg[0]";
++  }
++
++  for (Off = 0; Off < Ranges.Size; Off += 28) {
++    CONST UINT8  *P   = Ranges.Data + Off;
++    UINT32       Hi   = J773gPciLe32 (P);
++    UINT64       Pci  = J773gPciLe64 (P + 4);
++    UINT64       Cpu  = J773gPciTranslate (ArmIoRanges, J773gPciLe64 (P + 12));
++    UINT64       Size = J773gPciLe64 (P + 20);
++
++    if ((((Hi >> 24) & 3U) == 2U) && ((Hi & 0x40000000U) == 0) && !Have32 && (Size != 0) &&
++        (Pci + Size <= (1ULL << 32)) && (Cpu >= Pci))
++    {
++      Out->Mmio32Pci  = Pci;
++      Out->Mmio32Cpu  = Cpu;
++      Out->Mmio32Size = Size;
++      Have32          = TRUE;
++    }
++  }
++
++  if (!Have32 || J773gPciOverlap (Out->Mmio32Cpu, Out->Mmio32Size, Out->EcamBase, (UINT64)(J773G_U4_BUS_MAX + 1) << 20) ||
++      (J773gPciLe64 (R + 8) < Out->Mmio32Cpu) ||
++      (J773gPciLe64 (R + 8) + J773gPciLe32 (R + 16) > Out->Mmio32Cpu + Out->Mmio32Size))
++  {
++    return "apciec0 32-bit window missing or BAR outside it";
++  }
++
++  //
++  // The DART identity tables: TTBR = ((L0 >> 14) << 2) | valid. J773gUsb4NvmeDxe mapped the DART
++  // page and reserved [L0, L0 + 16 MiB) as EfiReservedMemoryType; without that, Windows could
++  // reuse the pages and every stornvme DMA would walk garbage, so PCI1 is not published.
++  //
++  if ((Dart == 0) || (Sid > 15) || EFI_ERROR (gDS->GetMemorySpaceDescriptor (Dart, &Gcd)) ||
++      (Gcd.GcdMemoryType != EfiGcdMemoryTypeMemoryMappedIo))
++  {
++    return "DART not mapped";
++  }
++
++  Ttbr   = MmioRead32 ((UINTN)(Dart + 0x1400 + 4 * Sid));
++  Tables = ((UINT64)(Ttbr >> 2)) << 14;
++  if ((Ttbr & 1U) == 0) {
++    return "DART TTBR not valid";
++  }
++
++  Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &DescSize, &DescVersion);
++  if (Status == EFI_BUFFER_TOO_SMALL) {
++    MapSize += 8 * DescSize;
++    Map      = AllocatePool (MapSize);
++    Status   = (Map == NULL) ? EFI_OUT_OF_RESOURCES :
++               gBS->GetMemoryMap (&MapSize, Map, &Key, &DescSize, &DescVersion);
++  }
++
++  if (!EFI_ERROR (Status)) {
++    for (D = Map; (UINT8 *)D < (UINT8 *)Map + MapSize; D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)D + DescSize)) {
++      if ((D->Type == EfiReservedMemoryType) && (D->PhysicalStart <= Tables) &&
++          (Tables + J773gU4TablesExtent (Tables) <= D->PhysicalStart + EFI_PAGES_TO_SIZE (D->NumberOfPages)))
++      {
++        Reserved = TRUE;
++      }
++    }
++  }
++
++  if (Map != NULL) {
++    FreePool (Map);
++  }
++
++  if (!Reserved) {
++    return "DART tables not reserved in the memory map";
++  }
++
++  return NULL;
++}
++
+ STATIC
+ EFI_STATUS
+ J773gPciInstall (
+@@ -1017,6 +1383,39 @@
+   return AcpiTable->InstallAcpiTable (AcpiTable, Table, Size, &Handle);
+ }
+ 
++STATIC
++EFI_STATUS
++J773gInstallU4Only (
++  IN EFI_ACPI_TABLE_PROTOCOL  *AcpiTable,
++  IN CONST J773G_U4_LAYOUT    *U4
++  )
++{
++  UINT8       *Ssdt;
++  UINT8       *Mcfg;
++  EFI_STATUS  Status;
++
++  Ssdt = AllocateZeroPool (J773G_PCI_SSDT_MAX);
++  Mcfg = AllocateZeroPool (J773G_PCI_MCFG_SIZE);
++  if ((Ssdt == NULL) || (Mcfg == NULL)) {
++    Status = EFI_OUT_OF_RESOURCES;
++  } else {
++    Status = J773gPciInstall (AcpiTable, Mcfg, J773gBuildMcfgSegments (NULL, U4, Mcfg, J773G_PCI_MCFG_SIZE));
++    if (!EFI_ERROR (Status)) {
++      Status = J773gPciInstall (AcpiTable, Ssdt, J773gU4BuildSsdt (U4, Ssdt, J773G_PCI_SSDT_MAX));
++    }
++  }
++
++  if (Ssdt != NULL) {
++    FreePool (Ssdt);
++  }
++
++  if (Mcfg != NULL) {
++    FreePool (Mcfg);
++  }
++
++  return Status;
++}
++
+ /**
+   Publish PCI0 (SSDT "J773GPCI") and the MCFG when aura's /chosen record is valid for this
+   ADT.  Called from AuraJ773gRuntimeAcpi.c's ReadyToBoot handler.
+@@ -1041,12 +1440,15 @@
+   UINTN             SsdtSize;
+   UINTN             McfgSize;
+   EFI_STATUS        Status;
++  J773G_U4_LAYOUT   U4;
++  CONST CHAR8       *U4Why;
+ 
+   if (AcpiTable == NULL) {
+     return EFI_INVALID_PARAMETER;
+   }
+ 
+   ZeroMem (&Src, sizeof (Src));
++  ZeroMem (&U4, sizeof (U4));
+   Root   = (dt_node_t *)(UINTN)FixedPcdGet64 (PcdAdtPointer);
+   Chosen = dt_find (Root, "/chosen");
+   ArmIo  = dt_find (Root, "/arm-io");
+@@ -1070,6 +1472,19 @@
+   J773gPciProp (dt_find (Root, "/arm-io/apcie/pci-bridge2/lan-1gb"), "local-mac-address", &Src.LanMac);
+ 
+   Decoded = J773gPciDecode (&Src, &Layout);
++  U4Why   = J773gU4Decode (Root, &Src.ArmIoRanges, &U4);
++  DEBUG ((
++    DEBUG_ERROR,
++    "J773g PCIe-C: %a%a\n",
++    (U4Why == NULL) ? "PCI1 (segment 1) will be published" : "PCI1 not published: ",
++    (U4Why == NULL) ? "" : U4Why
++    ));
++  if ((Decoded != J773G_PCI_OK) && (U4Why == NULL)) {
++    Status = J773gInstallU4Only (AcpiTable, &U4);
++    DEBUG ((DEBUG_ERROR, "J773g PCIe-C: ECAM 0x%lx buses 0..%u MMIO32 0x%lx->0x%lx/0x%lx: PCI1+MCFG %r\n",
++            U4.EcamBase, U4.BusMax, U4.Mmio32Pci, U4.Mmio32Cpu, U4.Mmio32Size, Status));
++  }
++
+   if (Decoded != J773G_PCI_OK) {
+     CONST CHAR8  *Why = (Decoded == J773G_PCI_NO_RECORD) ?
+                         "no aura,windows-pcie-j773g-v1 record (no link this boot)" :
+@@ -1085,16 +1500,23 @@
+   }
+ 
+   Ssdt = AllocateZeroPool (J773G_PCI_SSDT_MAX);
+-  Mcfg = AllocateZeroPool (J773G_PCI_MCFG_SIZE);
++  Mcfg = AllocateZeroPool (J773G_PCI_MCFG_SIZE + 16);
+   if ((Ssdt == NULL) || (Mcfg == NULL)) {
+     Status = EFI_OUT_OF_RESOURCES;
+   } else {
+     SsdtSize = J773gPciBuildSsdt (&Layout, Ssdt, J773G_PCI_SSDT_MAX);
+-    McfgSize = J773gPciBuildMcfg (&Layout, Mcfg, J773G_PCI_MCFG_SIZE);
++    McfgSize = (U4Why == NULL) ? J773gBuildMcfgSegments (&Layout, &U4, Mcfg, J773G_PCI_MCFG_SIZE + 16) :
++               J773gPciBuildMcfg (&Layout, Mcfg, J773G_PCI_MCFG_SIZE);
+     Status   = J773gPciInstall (AcpiTable, Mcfg, McfgSize);
+     if (!EFI_ERROR (Status)) {
+       Status = J773gPciInstall (AcpiTable, Ssdt, SsdtSize);
+     }
++
++    if (!EFI_ERROR (Status) && (U4Why == NULL)) {
++      SsdtSize = J773gU4BuildSsdt (&U4, Ssdt, J773G_PCI_SSDT_MAX);
++      Status   = J773gPciInstall (AcpiTable, Ssdt, SsdtSize);
++      DEBUG ((DEBUG_ERROR, "J773g PCIe-C: PCI1 next to PCI0: %r\n", Status));
++    }
+   }
+ 
+   DEBUG ((
+diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	1969-12-31 21:00:00.000000000 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	2026-12-15 14:39:51.602596332 -0300
+@@ -0,0 +1,371 @@
++/** @file
++  J773g: register the NVMe that aura reached through the USB4 PCIe tunnel of rear port 1.
++
++  aura (t06/usb4 sequence: ACE3 orientation, ATC0 PHY in CIO, ACIO M3 firmware, NHI ring 0,
++  host + device router, PCIe hop 8 tunnel, apciec0 cold init and LTSSM, ECAM scan, BARs) leaves:
++    - the NVMe's BAR0 assigned in the apciec0 window and the bridges forwarding it, MEM|BM on;
++    - the controller disabled (CC.EN = 0), so NvmExpressDxe starts it from scratch;
++    - dart-apciec0 translating, for the device's SID (RID2SID), IOVA = PA over all DRAM
++      (the T8132 bypass does not work for this DART: TCR 0x6 reads back 0x2 and DMA reads of the
++      SQ return garbage; measured 2026-12-15), so a coherent non-discoverable device with
++      DUAL_ADDRESS_CYCLE needs no IoMmu;
++  and writes /chosen/aura,usb4-nvme-j773g-v1, 48 bytes little-endian:
++     0 u32 magic 'U4NV'   4 u16 version 1   6 u16 length 48
++     8 u64 BAR0 CPU address            16 u32 BAR0 size
++    20 u16 BDF (bus << 8 | dev << 3 | fn)   22 u16 flags (bit 0 DART identity over DRAM,
++           bit 1 controller left disabled, bit 2 link was up when written)
++    24 u64 ECAM base   32 u64 DART base   40 u32 SID   44 u32 CRC-32/ISO-HDLC (CRC field zero)
++  Without a valid record nothing is registered and one line says why.
++
++  Copyright (c) 2026 Aurora Silicon
++  SPDX-License-Identifier: BSD-2-Clause-Patent OR MIT
++**/
++
++#include <PiDxe.h>
++#include <Library/AppleDTLib.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/DxeServicesTableLib.h>
++#include <Library/IoLib.h>
++#include <Library/NonDiscoverableDeviceRegistrationLib.h>
++#include <Library/PcdLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Guid/EventGroup.h>
++#include <Protocol/PciIo.h>
++
++#define U4NV_PROPERTY      "aura,usb4-nvme-j773g-v1"
++#define U4NV_MAGIC         0x564E3455U          // "U4NV"
++#define U4NV_VERSION       1U
++#define U4NV_SIZE          48U
++#define U4NV_F_IDENTITY    BIT0
++#define U4NV_F_DISABLED    BIT1
++#define U4NV_F_LINK_UP     BIT2
++#define U4NV_F_REQUIRED    (U4NV_F_IDENTITY | U4NV_F_DISABLED | U4NV_F_LINK_UP)
++#define NVME_BAR_MIN       0x2000U              // CAP..doorbells of the admin queue (DSTRD 0)
++#define U4NV_DART_TTBR(s)  (0x1400U + 4U * (s))  // DART t8110 TTBR of stream s: ((L0 >> 14) << 2) | valid
++#define U4NV_TABLES_SIZE   0x1000000ULL         // aura's reservation for the identity tables (16 MiB)
++
++//
++// Exact size of aura's identity tables (aura j773g_usb4.c identity()): the L0 page, the L1 page,
++// then one L2 page per valid L1 entry, contiguous and in L1 order (32 MiB of DRAM per L2 page;
++// 16 GiB of DRAM -> 514 pages, about 8 MiB). PTE = ((PA >> 14) << 10) | valid. Any other shape
++// keeps the whole reservation.
++//
++STATIC
++UINT64
++U4nvTablesExtent (
++  IN UINT64  Tables
++  )
++{
++  CONST UINT64  *L0 = (CONST UINT64 *)(UINTN)Tables;
++  CONST UINT64  *L1 = L0 + 2048;
++  UINTN         I;
++  UINTN         Count = 0;
++
++  for (I = 0; I < 2048; I++) {
++    if (((L0[I] & 1) != 0) && ((((L0[I] >> 10) & 0x3FFFFFFFULL) << 14) != Tables + SIZE_16KB)) {
++      return U4NV_TABLES_SIZE;
++    }
++  }
++
++  for (I = 0; I < 2048; I++) {
++    if ((L1[I] & 1) == 0) {
++      continue;
++    }
++
++    if ((((L1[I] >> 10) & 0x3FFFFFFFULL) << 14) != Tables + (2 + Count) * SIZE_16KB) {
++      return U4NV_TABLES_SIZE;
++    }
++
++    Count++;
++  }
++
++  return ((Count == 0) || ((Count + 2) * SIZE_16KB > U4NV_TABLES_SIZE)) ? U4NV_TABLES_SIZE : (Count + 2) * SIZE_16KB;
++}
++
++#pragma pack(1)
++typedef struct {
++  UINT32    Magic;
++  UINT16    Version;
++  UINT16    Length;
++  UINT64    BarBase;
++  UINT32    BarSize;
++  UINT16    Bdf;
++  UINT16    Flags;
++  UINT64    EcamBase;
++  UINT64    DartBase;
++  UINT32    Sid;
++  UINT32    Crc;
++} U4NV_RECORD;
++#pragma pack()
++
++STATIC_ASSERT (sizeof (U4NV_RECORD) == U4NV_SIZE, "U4NV record size");
++
++STATIC EFI_HANDLE  mU4nvHandle = NULL;
++STATIC UINT32      mU4nvVidDid = 0;
++STATIC VOID        *mU4nvPciIoReg = NULL;
++
++/**
++  NonDiscoverablePciDeviceDxe emulates a config space with VendorId 0xFFFF, which Mu's
++  NvmeControllerInit() rejects as "controller gone" (MU_CHANGE robustness check, no message). As
++  soon as the emulated PciIo appears on our handle (TPL_NOTIFY: inside its InstallProtocolInterface,
++  before NvmExpressDxe's Start), put the device's real VID/DID there (read from ECAM at entry).
++**/
++STATIC
++VOID
++EFIAPI
++U4nvPciIoNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  EFI_HANDLE           Handle;
++  UINTN                Size;
++  EFI_PCI_IO_PROTOCOL  *PciIo;
++  EFI_STATUS           Status;
++
++  for ( ; ;) {
++    Size   = sizeof (Handle);
++    Status = gBS->LocateHandle (ByRegisterNotify, NULL, mU4nvPciIoReg, &Size, &Handle);
++    if (EFI_ERROR (Status)) {
++      return;
++    }
++
++    if (Handle != mU4nvHandle) {
++      continue;
++    }
++
++    Status = gBS->HandleProtocol (Handle, &gEfiPciIoProtocolGuid, (VOID **)&PciIo);
++    if (!EFI_ERROR (Status)) {
++      Status = PciIo->Pci.Write (PciIo, EfiPciIoWidthUint32, 0, 1, &mU4nvVidDid);
++    }
++
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: emulated config VID/DID %04x:%04x: %r\n", mU4nvVidDid & 0xFFFF, mU4nvVidDid >> 16, Status));
++    gBS->CloseEvent (Event);
++    return;
++  }
++}
++
++/**
++  J773g's BDS connects no controller by itself (MsBootPolicy's winboot connects only the xHCIs it
++  needs), so the registered device would stay unbound. At EndOfDxe every driver has been dispatched
++  (NonDiscoverablePciDeviceDxe, NvmExpressDxe, PartitionDxe, Fat): connect it recursively so the
++  Windows ESP's file system exists before winboot polls for it.
++**/
++STATIC
++VOID
++EFIAPI
++U4nvConnect (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  EFI_STATUS  Status;
++
++  gBS->CloseEvent (Event);
++  Status = gBS->ConnectController (mU4nvHandle, NULL, NULL, TRUE);
++  DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: connect at EndOfDxe: %r\n", Status));
++}
++
++STATIC
++EFI_STATUS
++U4nvReadRecord (
++  OUT U4NV_RECORD  *Rec
++  )
++{
++  dt_node_t    *Root;
++  dt_node_t    *Chosen;
++  CONST VOID   *Value;
++  UINTN        Length;
++  UINT32       Crc;
++
++  Root   = (dt_node_t *)(UINTN)FixedPcdGet64 (PcdAdtPointer);
++  Chosen = (Root == NULL) ? NULL : dt_find (Root, "/chosen");
++  Value  = (Chosen == NULL) ? NULL : dt_prop (Chosen, U4NV_PROPERTY, &Length);
++  if (Value == NULL) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: no /chosen/%a (aura did not bring the tunnel up)\n", U4NV_PROPERTY));
++    return EFI_NOT_FOUND;
++  }
++
++  if (Length != U4NV_SIZE) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: record is %lu bytes, want %u\n", (UINT64)Length, U4NV_SIZE));
++    return EFI_COMPROMISED_DATA;
++  }
++
++  CopyMem (Rec, Value, U4NV_SIZE);
++  Crc      = Rec->Crc;
++  Rec->Crc = 0;
++  if (CalculateCrc32 (Rec, U4NV_SIZE) != Crc) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: record CRC mismatch\n"));
++    return EFI_CRC_ERROR;
++  }
++
++  Rec->Crc = Crc;
++  if ((Rec->Magic != U4NV_MAGIC) || (Rec->Version != U4NV_VERSION) || (Rec->Length != U4NV_SIZE)) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: bad record header %08x v%u len %u\n", Rec->Magic, Rec->Version, Rec->Length));
++    return EFI_INCOMPATIBLE_VERSION;
++  }
++
++  if (((Rec->Flags & U4NV_F_REQUIRED) != U4NV_F_REQUIRED) || (Rec->BarBase == 0) ||
++      ((Rec->BarBase & (SIZE_16KB - 1)) != 0) || (Rec->BarSize < NVME_BAR_MIN) ||
++      ((Rec->BarSize & (SIZE_16KB - 1)) != 0))
++  {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: record refused (flags 0x%x, BAR 0x%lx size 0x%x)\n", Rec->Flags, Rec->BarBase, Rec->BarSize));
++    return EFI_UNSUPPORTED;
++  }
++
++  return EFI_SUCCESS;
++}
++
++/**
++  The BAR as uncached MMIO in the GCD (CpuDxe maps it Device-nGnRnE). Refused unless the range
++  is NonExistent or already one MMIO descriptor.
++**/
++STATIC
++EFI_STATUS
++U4nvMapBar (
++  IN UINT64  Base,
++  IN UINT64  Size
++  )
++{
++  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Desc;
++  EFI_STATUS                       Status;
++
++  Status = gDS->GetMemorySpaceDescriptor (Base, &Desc);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  if (Desc.GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
++    if (Desc.BaseAddress + Desc.Length < Base + Size) {
++      return EFI_ACCESS_DENIED;
++    }
++
++    Status = gDS->AddMemorySpace (EfiGcdMemoryTypeMemoryMappedIo, Base, Size, EFI_MEMORY_UC);
++  } else if ((Desc.GcdMemoryType != EfiGcdMemoryTypeMemoryMappedIo) ||
++             (Desc.BaseAddress > Base) || (Desc.BaseAddress + Desc.Length < Base + Size))
++  {
++    return EFI_ACCESS_DENIED;
++  }
++
++  if (!EFI_ERROR (Status)) {
++    Status = gDS->SetMemorySpaceAttributes (Base, Size, EFI_MEMORY_UC);
++  }
++
++  return Status;
++}
++
++EFI_STATUS
++EFIAPI
++J773gUsb4NvmeEntry (
++  IN EFI_HANDLE        ImageHandle,
++  IN EFI_SYSTEM_TABLE  *SystemTable
++  )
++{
++  U4NV_RECORD  Rec;
++  EFI_STATUS   Status;
++  UINT32       CapLo;
++  UINT32       CapHi;
++  UINT32       Vs;
++  UINT32       Cc;
++
++  Status = U4nvReadRecord (&Rec);
++  if (EFI_ERROR (Status)) {
++    return EFI_SUCCESS;          // nothing to do this boot; not an error for the platform
++  }
++
++  Status = U4nvMapBar (Rec.BarBase, Rec.BarSize);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: cannot map BAR 0x%lx..0x%lx: %r\n", Rec.BarBase, Rec.BarBase + Rec.BarSize, Status));
++    return EFI_SUCCESS;
++  }
++
++  CapLo = MmioRead32 ((UINTN)Rec.BarBase + 0x0);
++  CapHi = MmioRead32 ((UINTN)Rec.BarBase + 0x4);
++  Vs    = MmioRead32 ((UINTN)Rec.BarBase + 0x8);
++  Cc    = MmioRead32 ((UINTN)Rec.BarBase + 0x14);
++  if ((CapLo == MAX_UINT32) || (Vs == MAX_UINT32) || (Vs < 0x00010000U) || ((CapHi & 0xF) != 0)) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: BAR 0x%lx does not look like NVMe (CAP %08x%08x VS %08x): link down?\n", Rec.BarBase, CapHi, CapLo, Vs));
++    return EFI_SUCCESS;
++  }
++
++  //
++  // The real VID/DID from ECAM (bus << 20 | dev << 15 | fn << 12): one 4 KiB page, uncached.
++  //
++  Status = U4nvMapBar (Rec.EcamBase + ((UINT64)Rec.Bdf << 12), SIZE_4KB);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: cannot map ECAM of %04x: %r\n", Rec.Bdf, Status));
++    return EFI_SUCCESS;
++  }
++
++  mU4nvVidDid = MmioRead32 ((UINTN)(Rec.EcamBase + ((UINT64)Rec.Bdf << 12)));
++  if ((mU4nvVidDid == MAX_UINT32) || ((mU4nvVidDid & 0xFFFF) == 0xFFFF) || ((mU4nvVidDid & 0xFFFF) == 0)) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: ECAM VID/DID %08x: device gone\n", mU4nvVidDid));
++    return EFI_SUCCESS;
++  }
++
++  //
++  // aura's DART identity tables (all DRAM, IOVA = PA) live in guest RAM. Mu only reads through
++  // them, but Windows' stornvme DMAs through them until the next reset, so they must leave UEFI
++  // as EfiReservedMemoryType. AcpiPlatformDxe publishes PCI1 only when this succeeded.
++  //
++  if ((Rec.Sid <= 15) && !EFI_ERROR (U4nvMapBar (Rec.DartBase, SIZE_16KB))) {
++    UINT32                Ttbr   = MmioRead32 ((UINTN)(Rec.DartBase + U4NV_DART_TTBR (Rec.Sid)));
++    EFI_PHYSICAL_ADDRESS  Tables = ((UINT64)(Ttbr >> 2)) << 14;
++    UINT64                Extent = ((Ttbr & 1U) == 0) ? 0 : U4nvTablesExtent (Tables);
++
++    Status = ((Ttbr & 1U) == 0) ? EFI_NOT_READY :
++             gBS->AllocatePages (AllocateAddress, EfiReservedMemoryType, EFI_SIZE_TO_PAGES (Extent), &Tables);
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: DART TTBR %08x, identity tables 0x%lx +0x%lx reserved for the OS: %r\n", Ttbr, Tables, Extent, Status));
++  } else {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: DART 0x%lx SID %u not mappable; tables not reserved (no PCI1)\n", Rec.DartBase, Rec.Sid));
++  }
++
++  Status = RegisterNonDiscoverableMmioDevice (
++             (UINTN)Rec.BarBase,         // UniqueId (Mu): one device per BAR
++             NonDiscoverableDeviceTypeNvme,
++             NonDiscoverableDeviceDmaTypeCoherent,
++             NULL,
++             &mU4nvHandle,
++             1,
++             (UINTN)Rec.BarBase,
++             (UINTN)Rec.BarSize
++             );
++  DEBUG ((
++    DEBUG_ERROR,
++    "J773g USB4 NVMe: %02x:%02x.%x BAR 0x%lx/0x%x CAP %08x%08x VS %08x CC %08x DART 0x%lx SID %u identity: %r\n",
++    Rec.Bdf >> 8,
++    (Rec.Bdf >> 3) & 0x1F,
++    Rec.Bdf & 7,
++    Rec.BarBase,
++    Rec.BarSize,
++    CapHi,
++    CapLo,
++    Vs,
++    Cc,
++    Rec.DartBase,
++    Rec.Sid,
++    Status
++    ));
++  if (!EFI_ERROR (Status)) {
++    EFI_EVENT  Event;
++    EFI_EVENT  PciIoEvent;
++
++    Status = gBS->CreateEvent (EVT_NOTIFY_SIGNAL, TPL_NOTIFY, U4nvPciIoNotify, NULL, &PciIoEvent);
++    if (!EFI_ERROR (Status)) {
++      Status = gBS->RegisterProtocolNotify (&gEfiPciIoProtocolGuid, PciIoEvent, &mU4nvPciIoReg);
++    }
++
++    if (EFI_ERROR (Status)) {
++      DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: no PciIo notify (%r): NvmExpressDxe will refuse VID 0xFFFF\n", Status));
++    }
++
++    Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, U4nvConnect, NULL, &gEfiEndOfDxeEventGroupGuid, &Event);
++    if (EFI_ERROR (Status)) {
++      DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: no EndOfDxe event (%r): the device stays unconnected\n", Status));
++    }
++  }
++
++  return EFI_SUCCESS;
++}
+diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	1969-12-31 21:00:00.000000000 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	2026-12-15 14:39:51.575641553 -0300
+@@ -0,0 +1,50 @@
++## @file
++#  J773g (Mac mini M4, T8132): the NVMe behind the USB4/Thunderbolt PCIe tunnel of rear port 1
++#  (acio0/apciec0), brought up by aura before Mu and described in
++#  /chosen/aura,usb4-nvme-j773g-v1. Registered as a non-discoverable NVMe device so the generic
++#  NvmExpressDxe drives it; aura leaves dart-apciec0 translating IOVA = PA for the device's SID.
++#
++#  Copyright (c) 2026 Aurora Silicon
++#  SPDX-License-Identifier: BSD-2-Clause-Patent OR MIT
++##
++
++[Defines]
++  INF_VERSION    = 0x00010005
++  BASE_NAME      = J773gUsb4NvmeDxe
++  FILE_GUID      = 4f1c2a87-6d3e-4b59-9a0c-7e21d5b3c814
++  MODULE_TYPE    = DXE_DRIVER
++  VERSION_STRING = 1.0
++  ENTRY_POINT    = J773gUsb4NvmeEntry
++
++[Sources]
++  J773gUsb4NvmeDxe.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  EmbeddedPkg/EmbeddedPkg.dec
++  AppleSiliconPkg/AppleSiliconPkg.dec
++
++[LibraryClasses]
++  UefiDriverEntryPoint
++  AppleDTLib
++  BaseLib
++  BaseMemoryLib
++  DebugLib
++  DxeServicesTableLib
++  IoLib
++  NonDiscoverableDeviceRegistrationLib
++  PcdLib
++  UefiBootServicesTableLib
++
++[Guids]
++  gEfiEndOfDxeEventGroupGuid                ## CONSUMES ## Event
++
++[Protocols]
++  gEfiPciIoProtocolGuid                     ## NOTIFY
++
++[FixedPcd]
++  gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer
++
++[Depex]
++  gEfiCpuArchProtocolGuid

@@ -1,0 +1,103 @@
+diff --git a/src/dcp/dptx_phy.c b/src/dcp/dptx_phy.c
+index e418ef1ed..e03249375 100644
+--- a/src/dcp/dptx_phy.c
++++ b/src/dcp/dptx_phy.c
+@@ -917,7 +917,10 @@ static int dptx_phy_type(int node, enum dptx_type *type)
+         *type = DPTX_PHY_T8152_ATC;
+     else if (adt_is_compatible(adt, node, "dptx-phy,t8152"))
+         *type = DPTX_PHY_T8152_HDMI;
+-    else if (adt_is_compatible(adt, node, "dptx-phy,t6050"))
++    else if (adt_is_compatible(adt, node, "dptx-phy,t6050") ||
++             /* J773g: the same block (Linux's t8132-j773g.dts binds apple,t8132-dptx-phy with the
++              * apple,t6050-dptx-phy fallback); its PMGR gate is off until dcp_init() */
++             adt_is_compatible(adt, node, "dptx-phy,t8132"))
+         *type = DPTX_PHY_T6050;
+     else
+         return -1;
+@@ -1007,7 +1010,8 @@ int dptx_phy_inherited_source(const char *phy_path, u32 *source)
+      * t6050_activate() program: bits 3:0 on T602x, 2:0 on T6050. */
+     if (node < 0)
+         return -1;
+-    if (adt_is_compatible(adt, node, "dptx-phy,t6050"))
++    if (adt_is_compatible(adt, node, "dptx-phy,t6050") ||
++        adt_is_compatible(adt, node, "dptx-phy,t8132"))
+         mask = 0x7;
+     else if (adt_is_compatible(adt, node, "dptx-phy,t602x"))
+         mask = 0xf;
+diff --git a/src/display.c b/src/display.c
+index 3883f1a70..fb1e25229 100644
+--- a/src/display.c
++++ b/src/display.c
+@@ -529,6 +529,13 @@ int display_start_dcp(void)
+         return -1;
+     }
+ 
++    if (chip_id == T8132 && !disp_cfg->dptx_phy[0]) {
++        /* Without the HDMI route the default config names the main DCP, which nothing here may
++         * start on this SoC (display_init() preserves it). */
++        printf("display: T8132: no HDMI route in the ADT; not starting %s\n", disp_cfg->dcp);
++        return -1;
++    }
++
+     display_is_dptx = !!disp_cfg->dptx_phy[0];
+     display_external_lit = false;
+ 
+@@ -658,9 +665,10 @@ static int display_swap(u64 iova, u32 stride, u32 width, u32 height)
+         .width = width,
+         .height = height,
+ #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
+-        .surface_fmt = (chip_id == T8152 || chip_id == T8103) ? FMT_BGRA : FMT_w30r,
++        .surface_fmt = (chip_id == T8152 || chip_id == T8103 || chip_id == T8132) ? FMT_BGRA : FMT_w30r,
+ #else
+-        .surface_fmt = chip_id == T8152 ? FMT_BGRA : FMT_w30r,
++        /* T8132 (J773g HDMI): 8-bit BGRA, the GOP format Windows draws on (10:10:10 stays black) */
++        .surface_fmt = (chip_id == T8152 || chip_id == T8132) ? FMT_BGRA : FMT_w30r,
+ #endif
+         .colorspace = 2,
+         .eotf = EOTF_GAMMA_SDR,
+@@ -911,9 +919,9 @@ int display_configure(const char *config)
+     }
+ 
+ #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
+-    u32 target_depth = (chip_id == T8152 || chip_id == T8103) ? 32 : 30;
++    u32 target_depth = (chip_id == T8152 || chip_id == T8103 || chip_id == T8132) ? 32 : 30;
+ #else
+-    u32 target_depth = chip_id == T8152 ? 32 : 30;
++    u32 target_depth = (chip_id == T8152 || chip_id == T8132) ? 32 : 30;
+ #endif
+     bool reinit = false;
+     if (!display_mirroring_vram &&
+diff --git a/src/display_route.c b/src/display_route.c
+index b03c6dd5d..bf3878636 100644
+--- a/src/display_route.c
++++ b/src/display_route.c
+@@ -175,11 +175,17 @@ int display_route_hdmi(struct display_route *route)
+      */
+     int engine = -1, engines = 0;
+     u32 input = 0;
++    /* J773g: both disp0 and dispext0 are external; the HDMI port's engine is dcpext0, as Linux's
++     * t8132-j773g.dts routes it and as its firmware announces (dispext0:dcpdptx-port-epic). */
++    const char *only = adt_is_compatible(adt, 0, "J773gAP") ? "dcpext0" : NULL;
+     node = arm_io;
+     ADT_FOREACH_CHILD(adt, node)
+     {
+         u32 parent, ep, ep_die = 0;
+ 
++        if (only && strcmp(adt_get_name(adt, node), only))
++            continue;
++
+         /* The crossbar's inputs also carry DPTX AUX engines: only a DCP drives the output */
+         if (!route_is_dcp(node) || route_u32(node, "dp-switch-parent", &parent) ||
+             parent != xbar_ph || route_u32(node, "dp-switch-ufp-endpoint", &ep) ||
+@@ -214,6 +220,11 @@ int display_route_hdmi(struct display_route *route)
+ 
+     const char *engine_name = adt_get_name(adt, engine);
+     const char *disp_name = route_list_entry(inputs, inputs_len, engine_ep);
++    /* J773g's crossbar counts its inputs from the main engine (input 0, "dispext0" in its list,
++     * is /arm-io/dcp with disp0): dcpext0, on input 1, drives /arm-io/dispext0, the pairing of
++     * Linux's t8132-dcpext.dtsi. */
++    if (only && disp_name)
++        disp_name = "dispext0";
+     int disp = adt_subnode_offset(adt, arm_io, disp_name);
+     if (strlen(engine_name) >= DISPLAY_ROUTE_ALIAS || route_path(route->dcp, engine_name) ||
+         disp < 0 || route_dart(arm_io, engine, route->dcp_dart) ||

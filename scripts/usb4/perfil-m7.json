@@ -1,0 +1,58 @@
+{
+ "schema": "aura.windows.boot.v1",
+ "name": "20261215-usb4-m6-corsair-tunel",
+ "target": {
+  "chip_id": "0x8132",
+  "model": "Mac16,10"
+ },
+ "mu": {
+  "path": "/home/deck/dualbootm4-tareas/t06/usb4/mu-m6/MACMINI2024_EFI-m7.fd",
+  "sha256": "db4ac5cf4e19f8bbf1220a5300b3af4d2176dbf58140a2258198a5d5f5c3ba25",
+  "entry_offset": "0x0"
+ },
+ "append": [
+  {
+   "path": "/home/deck/dualbootm4-runner/iterations/20261215-r3-windows-04/winpe-r2.hdr",
+   "sha256": "907f2dd00b7d85da7ff4628564cf2f5e91142a5a8048d62e118a8ca469032abe",
+   "offset": "0x1e00000"
+  },
+  {
+   "path": "/home/deck/dualbootm4-runner/iterations/20261215-r3-windows-04/winpe-r2.img",
+   "sha256": "a6acdfc9f230fddf4fe2decd342dda8d786fa54d2704a6b81e88c2d766464e10",
+   "offset": "0x1e01000"
+  }
+ ],
+ "framebuffer": "native",
+ "usb": "j773g-v1",
+ "serial": "cdc",
+ "bootlog": {
+  "esp_partition_uuid": "<UUID-J773GESP>"
+ },
+ "reserved_memory": [
+  {
+   "name": "mu-boot-handoff",
+   "base": "0x10220000000",
+   "size": "0x404000"
+  },
+  {
+   "name": "mu-uefi-workspace",
+   "from_ram_top": "0x8000000",
+   "size": "0x8000000"
+  },
+  {
+   "name": "usb4-dart-identity",
+   "base": "0x10210000000",
+   "size": "0x1000000"
+  }
+ ],
+ "typec": "usb2:drd3",
+ "winboot": [
+  "windows-esp=<UUID-ESP-CORSAIR>",
+  "windows-esp-wait-ms=30000",
+  "internal-ssd=hidden",
+  "usb-rear=typec",
+  "hub-flash-oe=high",
+  "hub-wait-ms=5000",
+  "usb3-front=report"
+ ]
+}
