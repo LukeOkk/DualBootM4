@@ -448,3 +448,42 @@ Parche de Codex: /home/deck/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4
   2560x1440, Windows en el escritorio a esa resolución (captura en directo/20261215T155638Z-usb4-m6/diag). En los módulos
   cargados están USBXHCI, UsbHub3, hidusb, kbdhid y mouhid: Windows ve un teclado y un ratón USB.
 
+## 15-dic 16:08Z · Tarea 06 · DART del túnel en la tabla identidad compartida de Mu (como los otros Macs)
+- Lo que hacen los otros objetivos (Mu AppleDartIoMmuDxe): probar bypass; si no, UNA tabla DVA == PA de ~8 MiB compartida
+  por todos los DART («se paga una vez»). En J773g los DART USB ya la usaban (reserved 515 tables).
+- Cambios en Mu (FD 9ee9845b…, `mu-m6/MACMINI2024_EFI-m7d.fd`, `perfil-m7d.json`): nuevo `Include/Drivers/AppleDartSharedIdentity.h`
+  (GUID + {Root, DramBase, DramSize}); AppleDartIoMmuDxe la publica como protocolo; J773gUsb4NvmeDxe, por aviso de protocolo,
+  compara cada L2 de aura con la de Mu (primera y última hoja), escribe TTBR(SID 1) = raíz de Mu, FLUSH_ALL del TLB,
+  comprueba y libera las tablas de aura. Si algo no cuadra, se queda con las de aura.
+- Hardware (run 20261215T160522Z): «shared identity map 0x103D5A00000 (0x10000000000+0x400000000) published», «DART SID 1
+  on the shared identity map (512 L2 pages checked); aura's 0x808000 bytes freed: Success»; PCI1 publicado, MSI, sin
+  bugcheck, escritorio a 2560x1440 (captura diag/screen.png). Ahorro total frente a esta mañana: 16 MiB + 768 MB (WinPE).
+- Nota: el flush por SID del servicio C (0x100|sid) no lleva el bit V2 (0x8000) que Linux usa en DART ≥ 2.2; Mu usa FLUSH_ALL.
+
+## 15-dic 16:30Z · Tarea 06 · La tabla compartida (m7d) RETIRADA: bugcheck 0x109
+- Run 20261215T160522Z (perfil-m7d): escritorio OK, pero a los 231 s bugcheck 0x109 CRITICAL_STRUCTURE_CORRUPTION
+  (a39fccd9e6eeb4f0, b3b6d9603970e25d, fffff8013a830800, 0): página de ntoskrnl (+0x630800, PA ~0x10027230800)
+  modificada. Ningún arranque con las tablas propias de aura (m7/m7b/m7c) dio 0x109.
+- Hipótesis: el FLUSH_ALL (TLB_CMD 0x80 = 0) no vacía la caché de recorrido del DART 2.2 (Linux usa FLUSH_SID con bit
+  V2 0x8000 desde la 2.2); el DART siguió leyendo L1/L2 de las tablas de aura ya liberadas y reutilizadas por Windows →
+  DMA a direcciones basura. AppleDartIoMmuDxe no toca su tabla después (sin IoMmu ni ExitBootServices).
+- Vuelta a perfil-m7c (tablas de aura, 8 MiB reservados): run 20261215T162219Z, escritorio sin bugcheck.
+- Para reintentarlo hay que probar antes en el proxy (sin Windows): tablas A → DMA OK → TTBR a copia B + flush
+  (FLUSH_SID|V2) → borrar A → DMA debe seguir OK. Sin esa prueba, la tabla compartida no se vuelve a usar.
+- Nuevo: servicio de usuario dualbootm4-windows-siempre (t06/usb4/windows-siempre.sh, relanza Windows tras reinicio o
+  bugcheck; para con PARAR-WINDOWS o SYSTEM_OFF; corta tras 3 fallos antes de EBS) y dualbootm4-windows-compartido
+  (servidor-windows.py, puerto 8770: GET de ~/dualbootm4-tareas/windows-compartido, PUT a entrada/; solo LAN).
+
+## 15-dic 17:40Z · Tarea 06 · Causa real del 0x109: PatchGuard ve el parche tardío del vector de EL0
+- El 0x109 NO era el DART: también salió con perfil-m7c (runs 162219Z a 327 s y 162804Z a 3380 s). En los 3 casos
+  p3 = ntoskrnl+0x630800/+0x630c00 = la tabla de vectores que NT instala ~9 s después de arrancar (trampolín
+  KVASHADOW: sus ranuras EL1 son "B <tabla principal>"). aura (hv_exc_undef.c) redirige su ranura EL0 (+0x400, para
+  emular PMCCNTR_EL0 de modo usuario: el M4 no tiene PMUv3) en cuanto Windows cambia VBAR, es decir, DESPUÉS de que
+  PatchGuard tomó su referencia del .text → 0x109 a los 4-60 min. La tabla principal (+0x636800) y las 903
+  sustituciones de ntoskrnl se hacen a 0,1 s del EBS y no molestan.
+- Arreglo (como Glass/KernelErrataPatcher: parchear antes de la referencia): al ver la primera VBAR del kernel, aura
+  busca a ±256 KiB las tablas hermanas (bloques de 2 KiB cuyo +0x0 es "B <VBAR>") y redirige ya su +0x400.
+  Encontró 11 (4 redirigidas: 0x62f000, 0x62f800, 0x630000, 0x630800; 7 con otro prólogo, no usadas).
+  Portador t06/usb4/aura-m7-kpp.bin (sha 1dfee56d…), parche 0003-aura-j773g-patchguard-vectores.patch.
+- Run 20261215T173238Z (perfil-m7c + kpp): escritorio OK; a los 85,8 s NT pasa a 0x630800 sin parche tardío.
+  Pendiente: confirmar >1 h sin 0x109. Si se confirma, la tabla DART compartida (m7d) se puede volver a probar.

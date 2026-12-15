@@ -1,0 +1,74 @@
+--- hv_exc_undef.c.antes-kpp	2026-12-15 14:29:40.076488666 -0300
++++ aura-m7/src/hv/windows/hv_exc_undef.c	2026-12-15 14:29:58.943525638 -0300
+@@ -500,6 +500,9 @@
+     sysop("isb");
+ }
+ 
++static bool hv_patch_t8142_undef_vector_at(u64 va, u64 slot);
++static bool hv_read_guest32(u64 va, u32 *out);
++
+ static bool hv_patch_t8142_undef_vector(u64 slot)
+ {
+     if (!hv_windows_guest_compat_enabled())
+@@ -510,7 +513,51 @@
+     if (!vbar)
+         return false;
+ 
+-    u64 va = vbar + slot;
++    return hv_patch_t8142_undef_vector_at(vbar + slot, slot);
++}
++
++/*
++ * J773g (DualBootM4): NT installs a second vector table a few seconds after the kernel
++ * starts (its KVASHADOW trampoline table, whose EL1 slots are plain branches into the main
++ * table).  Redirecting that table's EL0 slot only when the guest switches to it lands after
++ * PatchGuard has taken its baseline of ntoskrnl's text, and PatchGuard then bugchecks 0x109
++ * (CRITICAL_STRUCTURE_CORRUPTION, p3 = that table, ~4-60 minutes later).  Find the sibling
++ * table while the kernel is still in its first instructions -- a 2 KiB-aligned block in the
++ * same image whose +0x000 word is "B <main table +0x000>" -- and redirect its EL0 slot now,
++ * so the baseline already contains our HVC, exactly as the ntoskrnl site sweep does.
++ */
++static void hv_prepatch_t8142_sibling_vectors(u64 vbar, u64 pe_base)
++{
++    unsigned found = 0;
++
++    for (s64 d = -0x40000; d <= 0x40000; d += 0x800) {
++        u64 x = vbar + d;
++        u32 w = 0;
++
++        if (!d || x < pe_base || !hv_read_guest32(x, &w))
++            continue;
++        if ((w & 0xfc000000U) != 0x14000000U)
++            continue;
++        s64 off = ((s64)((u64)(w & 0x03ffffffU) << 38)) >> 36;
++        if (x + off != vbar)
++            continue;
++        found++;
++        bool ok = hv_patch_t8142_undef_vector_at(x + HV_VECTOR_SYNC_LOWER_A64,
++                                                 HV_VECTOR_SYNC_LOWER_A64);
++        printf("HV: %s: sibling vector table 0x%lx (+0x0 branches to 0x%lx): EL0 slot %s "
++               "before PatchGuard's baseline\n",
++               hv_absent_pmu_chip(), x, vbar, ok ? "redirected" : "NOT redirected");
++    }
++    if (!found)
++        printf("HV: %s: no sibling vector table found within 256 KiB of 0x%lx\n",
++               hv_absent_pmu_chip(), vbar);
++}
++
++static bool hv_patch_t8142_undef_vector_at(u64 va, u64 slot)
++{
++    if (!hv_windows_guest_compat_enabled())
++        return false;
++
+     u64 vttbr = hv_nv2_current_vttbr();
+ 
+     spin_lock(&t8142_vec_lock);
+@@ -2521,6 +2568,8 @@
+ 
+             hv_patch_t8142_undef_vector(HV_VECTOR_SYNC_CURRENT_SP0);
+             hv_patch_t8142_undef_vector(HV_VECTOR_SYNC_LOWER_A64);
++            if (do_sweep && chip_id == T8132)
++                hv_prepatch_t8142_sibling_vectors(vbar, pe_base);
+         } else {
+             /* Non-Windows EL1 kernel (e.g. WSL2 Linux): redirect EL1t, EL1h, and EL0 sync slots. */
+             hv_patch_t8142_undef_vector(HV_VECTOR_SYNC_CURRENT_SP0);

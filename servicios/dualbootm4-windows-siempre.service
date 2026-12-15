@@ -1,0 +1,8 @@
+[Unit]
+Description=DualBootM4: mantiene Windows arrancado en el Mac (relanza tras reinicio o fallo)
+
+[Service]
+ExecStart=/home/deck/dualbootm4-tareas/t06/usb4/windows-siempre.sh
+KillSignal=SIGINT
+TimeoutStopSec=90
+Restart=no

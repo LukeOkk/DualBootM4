@@ -1,0 +1,10 @@
+[Unit]
+Description=DualBootM4: carpeta compartida por LAN para el Claude de Windows (puerto 8770)
+
+[Service]
+ExecStart=/usr/bin/python3 /home/deck/dualbootm4-tareas/t06/usb4/servidor-windows.py 8770
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

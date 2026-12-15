@@ -1,6 +1,6 @@
 diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.dsc b/Platform/MacMini2024Pkg/MacMini2024.dsc
---- a/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 14:39:51.450137758 -0300
-+++ b/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 14:39:51.455148732 -0300
+--- a/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 14:40:46.959219909 -0300
++++ b/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 14:40:46.964887508 -0300
 @@ -27,6 +27,10 @@
    # once T8132FamilyPkg's MemoryInitPeiLib calls NtasiDeriveWirelessReservation (integrator).
    DEFINE NTASI_WIRELESS_DART_BASE = 0x490000000ULL
@@ -25,8 +25,8 @@ diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.dsc b/Platform/MacMini2024Pkg/Ma
    # The boot record of each attempt on the project ESP (aura docs/j773g-windows.md).
    AppleSiliconPkg/Drivers/AuraBootLogDxe/AuraBootLogDxe.inf
 diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.fdf b/Platform/MacMini2024Pkg/MacMini2024.fdf
---- a/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 14:39:51.476137795 -0300
-+++ b/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 14:39:51.480857667 -0300
+--- a/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 14:40:46.988219954 -0300
++++ b/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 14:40:46.993976605 -0300
 @@ -165,8 +165,11 @@
    # PCIe Support (required to bring up USB-A among other fun stuff)
    #
@@ -42,8 +42,8 @@ diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.fdf b/Platform/MacMini2024Pkg/Ma
    #
    # Virtual Keyboard
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c
---- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 14:39:51.502137831 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 14:39:51.507142861 -0300
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 14:40:47.016219998 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 14:40:47.022192339 -0300
 @@ -51,6 +51,10 @@
  #include <Library/DebugLib.h>
  #include <Library/MemoryAllocationLib.h>
@@ -533,10 +533,45 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
    }
  
    DEBUG ((
+diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c	2026-12-15 14:40:47.043220041 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c	2026-12-15 14:40:47.048907672 -0300
+@@ -46,6 +46,11 @@
+ #include <Protocol/IoMmu.h>
+ 
+ #include <Drivers/AppleDartIoMmuDxe.h>
++#include <Drivers/AppleDartSharedIdentity.h>
++
++STATIC EFI_GUID                    mSharedIdentityGuid   = APPLE_DART_SHARED_IDENTITY_GUID;
++STATIC APPLE_DART_SHARED_IDENTITY  mSharedIdentity;
++STATIC EFI_HANDLE                  mSharedIdentityHandle = NULL;
+ 
+ //
+ // One line per USB DART instance, with what was read and the state it was
+@@ -926,6 +931,19 @@
+                 DartInfo[DartIndex].IdentityMapRoot = IdentityMapRoot;
+                 Outcome = "identity map";
+                 //
++                // Publish the shared map once, so other DART owners reuse these tables.
++                //
++                if (mSharedIdentity.Root == 0) {
++                    EFI_STATUS PubStatus;
++                    mSharedIdentity.Root     = IdentityMapRoot;
++                    mSharedIdentity.DramBase = DramBase;
++                    mSharedIdentity.DramSize = DramSize;
++                    PubStatus = gBS->InstallMultipleProtocolInterfaces (&mSharedIdentityHandle, &mSharedIdentityGuid,
++                                                                        &mSharedIdentity, NULL);
++                    DEBUG ((DEBUG_ERROR, "AppleDartIoMmu: shared identity map 0x%llx (0x%llx+0x%llx) published: %r\n",
++                            IdentityMapRoot, DramBase, DramSize, PubStatus));
++                }
++                //
+                 // DVA == PA, so UEFI's no-IOMMU-protocol assumption of direct DMA
+                 // stays true and nothing downstream has to be taught about DARTs.
+                 //
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c
 --- a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	2026-12-15 14:39:51.602596332 -0300
-@@ -0,0 +1,371 @@
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	2026-12-15 14:40:47.069688529 -0300
+@@ -0,0 +1,495 @@
 +/** @file
 +  J773g: register the NVMe that aura reached through the USB4 PCIe tunnel of rear port 1.
 +
@@ -572,6 +607,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +#include <Library/UefiBootServicesTableLib.h>
 +#include <Guid/EventGroup.h>
 +#include <Protocol/PciIo.h>
++#include <Drivers/AppleDartSharedIdentity.h>
 +
 +#define U4NV_PROPERTY      "aura,usb4-nvme-j773g-v1"
 +#define U4NV_MAGIC         0x564E3455U          // "U4NV"
@@ -621,6 +657,116 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +  }
 +
 +  return ((Count == 0) || ((Count + 2) * SIZE_16KB > U4NV_TABLES_SIZE)) ? U4NV_TABLES_SIZE : (Count + 2) * SIZE_16KB;
++}
++
++//
++// What the other Apple Silicon targets do (AppleDartIoMmuDxe): one DVA == PA map for every DART
++// that cannot bypass. Once that driver publishes its map, SID Rec.Sid of dart-apciec0 moves onto
++// it and aura's private copy goes back to the OS. Both maps are identities, so a transfer in
++// flight during the switch translates the same either way. The switch happens only when every
++// L2 page aura uses has a counterpart in the shared map with the same first and last leaf.
++//
++#define U4NV_PTE_PA(p)  ((((p) >> 10) & 0x3FFFFFFFULL) << 14)
++
++STATIC EFI_GUID              mU4SharedGuid  = APPLE_DART_SHARED_IDENTITY_GUID;
++STATIC UINT64                mU4DartBase    = 0;
++STATIC UINT32                mU4Sid         = 0;
++STATIC EFI_PHYSICAL_ADDRESS  mU4AuraTables  = 0;
++STATIC UINT64                mU4AuraExtent  = 0;
++STATIC VOID                  *mU4SharedReg  = NULL;
++
++STATIC
++VOID
++EFIAPI
++U4nvAdoptSharedIdentity (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  APPLE_DART_SHARED_IDENTITY  *Shared;
++  CONST UINT64                *A0;
++  CONST UINT64                *A1;
++  CONST UINT64                *M0;
++  CONST UINT64                *M1;
++  CONST UINT64                *A2;
++  CONST UINT64                *M2;
++  UINTN                       I;
++  UINTN                       I0      = MAX_UINTN;
++  UINTN                       Checked = 0;
++  UINTN                       Spin;
++  UINT32                      NewTtbr;
++  UINT64                      Ttbr;
++  EFI_STATUS                  Status;
++
++  if ((mU4AuraExtent == 0) || EFI_ERROR (gBS->LocateProtocol (&mU4SharedGuid, NULL, (VOID **)&Shared)) ||
++      (Shared->Root == 0) || ((Shared->Root & (SIZE_16KB - 1)) != 0))
++  {
++    return;
++  }
++
++  gBS->CloseEvent (Event);
++
++  A0 = (CONST UINT64 *)(UINTN)mU4AuraTables;
++  A1 = A0 + 2048;
++  M0 = (CONST UINT64 *)(UINTN)Shared->Root;
++  for (I = 0; I < 2048; I++) {
++    if ((A0[I] & 1) != 0) {
++      if (I0 != MAX_UINTN) {
++        goto Keep;                                // aura uses one L0 slot
++      }
++
++      I0 = I;
++    }
++  }
++
++  if ((I0 == MAX_UINTN) || ((M0[I0] & 1) == 0)) {
++    goto Keep;
++  }
++
++  M1 = (CONST UINT64 *)(UINTN)U4NV_PTE_PA (M0[I0]);
++  for (I = 0; I < 2048; I++) {
++    if ((A1[I] & 1) == 0) {
++      continue;
++    }
++
++    if ((M1[I] & 1) == 0) {
++      goto Keep;
++    }
++
++    A2 = (CONST UINT64 *)(UINTN)U4NV_PTE_PA (A1[I]);
++    M2 = (CONST UINT64 *)(UINTN)U4NV_PTE_PA (M1[I]);
++    if ((A2[0] != M2[0]) || (A2[2047] != M2[2047])) {
++      goto Keep;
++    }
++
++    Checked++;
++  }
++
++  if (Checked == 0) {
++    goto Keep;
++  }
++
++  NewTtbr = (UINT32)(((Shared->Root >> 14) << 2) & 0x3FFFFFFCU) | 1U;
++  MmioWrite32 ((UINTN)(mU4DartBase + U4NV_DART_TTBR (mU4Sid)), NewTtbr);
++  MemoryFence ();
++  MmioWrite32 ((UINTN)(mU4DartBase + 0x80), 0);    // TLB_CMD: FLUSH_ALL
++  for (Spin = 0; (Spin < 10000000) && ((MmioRead32 ((UINTN)(mU4DartBase + 0x80)) & BIT31) != 0); Spin++) {
++  }
++
++  Ttbr = MmioRead32 ((UINTN)(mU4DartBase + U4NV_DART_TTBR (mU4Sid)));
++  if ((Ttbr != NewTtbr) || ((MmioRead32 ((UINTN)(mU4DartBase + 0x80)) & BIT31) != 0)) {
++    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: DART SID %u TTBR %08lx after the switch (wanted %08x); aura's tables stay reserved\n", mU4Sid, Ttbr, NewTtbr));
++    return;
++  }
++
++  Status = gBS->FreePages (mU4AuraTables, EFI_SIZE_TO_PAGES (mU4AuraExtent));
++  DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: DART SID %u on the shared identity map 0x%lx (%u L2 pages checked); aura's 0x%lx bytes at 0x%lx freed: %r\n",
++          mU4Sid, Shared->Root, (UINT32)Checked, mU4AuraExtent, mU4AuraTables, Status));
++  return;
++
++Keep:
++  DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: shared identity map 0x%lx does not match aura's (L0 %u, %u L2 matched); keeping aura's tables\n",
++          Shared->Root, (UINT32)I0, (UINT32)Checked));
 +}
 +
 +#pragma pack(1)
@@ -857,6 +1003,19 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +    Status = ((Ttbr & 1U) == 0) ? EFI_NOT_READY :
 +             gBS->AllocatePages (AllocateAddress, EfiReservedMemoryType, EFI_SIZE_TO_PAGES (Extent), &Tables);
 +    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: DART TTBR %08x, identity tables 0x%lx +0x%lx reserved for the OS: %r\n", Ttbr, Tables, Extent, Status));
++    if (!EFI_ERROR (Status)) {
++      EFI_EVENT  SharedEvent;
++
++      mU4DartBase   = Rec.DartBase;
++      mU4Sid        = Rec.Sid;
++      mU4AuraTables = Tables;
++      mU4AuraExtent = Extent;
++      if (!EFI_ERROR (gBS->CreateEvent (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, U4nvAdoptSharedIdentity, NULL, &SharedEvent)) &&
++          !EFI_ERROR (gBS->RegisterProtocolNotify (&mU4SharedGuid, SharedEvent, &mU4SharedReg)))
++      {
++        gBS->SignalEvent (SharedEvent);          // the map may already be published
++      }
++    }
 +  } else {
 +    DEBUG ((DEBUG_ERROR, "J773g USB4 NVMe: DART 0x%lx SID %u not mappable; tables not reserved (no PCI1)\n", Rec.DartBase, Rec.Sid));
 +  }
@@ -910,7 +1069,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +}
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf
 --- a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	1969-12-31 21:00:00.000000000 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	2026-12-15 14:39:51.575641553 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	2026-12-15 14:40:47.090414975 -0300
 @@ -0,0 +1,50 @@
 +## @file
 +#  J773g (Mac mini M4, T8132): the NVMe behind the USB4/Thunderbolt PCIe tunnel of rear port 1
@@ -962,3 +1121,28 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +
 +[Depex]
 +  gEfiCpuArchProtocolGuid
+diff -ruN a/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h b/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h
+--- a/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h	1969-12-31 21:00:00.000000000 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h	2026-12-15 14:40:47.111455395 -0300
+@@ -0,0 +1,21 @@
++/** @file
++  The DVA == PA map AppleDartIoMmuDxe builds once for the USB DARTs, published so another owner
++  of a T8110-style DART (the J773g USB4 NVMe driver, for dart-apciec0) can point its stream at it
++  instead of keeping a second copy of the same 8 MiB of tables.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#ifndef APPLE_DART_SHARED_IDENTITY_H_
++#define APPLE_DART_SHARED_IDENTITY_H_
++
++#define APPLE_DART_SHARED_IDENTITY_GUID \
++  { 0x5b0e6a2d, 0x8f43, 0x4c1a, { 0xb6, 0x7e, 0x21, 0x9d, 0x04, 0xc3, 0x58, 0xa1 } }
++
++typedef struct {
++  UINT64    Root;       // physical address of the top-level table (TCR TRANSLATE | FOUR_LEVEL walk)
++  UINT64    DramBase;   // [DramBase, DramBase + DramSize) is mapped DVA == PA
++  UINT64    DramSize;
++} APPLE_DART_SHARED_IDENTITY;
++
++#endif

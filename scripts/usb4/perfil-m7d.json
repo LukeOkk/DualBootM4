@@ -1,0 +1,47 @@
+{
+ "schema": "aura.windows.boot.v1",
+ "name": "20261215-usb4-m6-corsair-tunel-sin-winpe",
+ "target": {
+  "chip_id": "0x8132",
+  "model": "Mac16,10"
+ },
+ "mu": {
+  "path": "/home/deck/dualbootm4-tareas/t06/usb4/mu-m6/MACMINI2024_EFI-m7d.fd",
+  "sha256": "9ee9845beeb66f721a558813b42cd04d2ef179f59b0d856674296da68f2cf337",
+  "entry_offset": "0x0"
+ },
+ "append": [],
+ "framebuffer": "native",
+ "usb": "j773g-v1",
+ "serial": "cdc",
+ "bootlog": {
+  "esp_partition_uuid": "<UUID-J773GESP>"
+ },
+ "reserved_memory": [
+  {
+   "name": "mu-boot-handoff",
+   "base": "0x10220000000",
+   "size": "0x404000"
+  },
+  {
+   "name": "mu-uefi-workspace",
+   "from_ram_top": "0x8000000",
+   "size": "0x8000000"
+  },
+  {
+   "name": "usb4-dart-identity",
+   "base": "0x10210000000",
+   "size": "0x1000000"
+  }
+ ],
+ "typec": "usb2:drd3",
+ "winboot": [
+  "windows-esp=<UUID-ESP-CORSAIR>",
+  "windows-esp-wait-ms=30000",
+  "internal-ssd=hidden",
+  "usb-rear=typec",
+  "hub-flash-oe=high",
+  "hub-wait-ms=5000",
+  "usb3-front=report"
+ ]
+}
