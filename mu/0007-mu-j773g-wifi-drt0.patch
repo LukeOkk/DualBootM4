@@ -1,0 +1,982 @@
+diff --git a/Platform/Features.py b/Platform/Features.py
+index fc8d3995d59b6b1035ba55851ebfeeedfc5bf1f9..10acbf25b0a9b5572678cc75be6408208795a4a5 100644
+--- a/Platform/Features.py
++++ b/Platform/Features.py
+@@ -346,9 +346,9 @@ DEVICES = {
+         "platform": "MacMini2024",
+         "description": "Mac mini (M4, 2024)",
+         "fd": "MACMINI2024_EFI.fd",
+-        # Build gates only: GPU0 and DCX0 are published when the boot's run-time gate says so
+-        # (aura's marker, display-device=on), so one image serves plain and gate boots.
+-        "on": ("j773g-gpu", "j773g-display"),
++        # GPU0, DCX0 and wireless have separate run-time gates. DRT0 requires
++        # both a live PCIe client port and the authenticated NWH2 reservation.
++        "on": ("j773g-gpu", "j773g-display", "wireless"),
+     },
+     "j514s": {
+         "platform": "MacBookPro14M3Pro",
+diff --git a/Platform/MacMini2024Pkg/MacMini2024.dsc b/Platform/MacMini2024Pkg/MacMini2024.dsc
+index e1fbde3524c70147658d539662f9d780496665db..a333ec06c3c1fc99917419fee61a97f444c4f923 100644
+--- a/Platform/MacMini2024Pkg/MacMini2024.dsc
++++ b/Platform/MacMini2024Pkg/MacMini2024.dsc
+@@ -23,7 +23,7 @@
+   DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x400000000
+   PLATFORM_NAME                  = MacMini2024
+-  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 0
+-  # J773g dart-apcie0 (T8132, ADT /arm-io/dart-apcie0, dart,t8110). Turn the handoff on only
+-  # once T8132FamilyPkg's MemoryInitPeiLib calls NtasiDeriveWirelessReservation (integrator).
++  # J773g dart-apcie0 (ADT /arm-io/dart-apcie0, dart,t8110). PEI authenticates
++  # the guest-top slot named by aura's RJ73 receipt before publishing its HOB.
++  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 1
+   DEFINE NTASI_WIRELESS_DART_BASE = 0x490000000ULL
+   DEFINE NTASI_ENABLE_XHC2 = 1
+diff --git a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c
+index 0b569975509bfc71c24fd0a218df0a9a05529814..ff9d8ecfd1a9d9d1f6b6498ecccb60e3b812a5e7 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c
+@@ -1260,7 +1260,9 @@ AcpiPlatformEntryPoint (
+   NtasiPublishGpuIfEnabled (AcpiTable);
+ #endif
+ 
+-#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++  // J773g installs DRT0 atomically with the PCI0 SSDT at ReadyToBoot,
++  // after checking aura's PCIe record as well as the reservation HOB.
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF && !(defined (NTASI_J773G_RUNTIME_ACPI) && NTASI_J773G_RUNTIME_ACPI)
+   //
+   // Publish DRT0 so AppleDart/AppleBcmWifi can adopt the SID-1 page-table
+   // reservation m1n1 built and PEI authenticated. EFI_NOT_FOUND (no
+diff --git a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c
+index 69864b91638e7bae6fcd742a45b4bbfa9bacda26..3b1ab26e16b49077b85c39bb4eac4ddc63d48a2c 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c
+@@ -26,6 +26,8 @@
+       No _OSC, no _PRx/_PSx/_PRW/_S0W and no PMGR words in _CRS: the APCIe power domains are
+       shared with ANS and are never Windows' to switch (GLASS MU-CONTRACT 3.2).  No MSI frame:
+       AicHal registers the J773g bank (AIC 1506..1601, doorbell 0xfffff000, data base 0).
++      Port 0 in guest-client mode with the authenticated NWH2 HOB also gets
++      \_SB.DRT0 and PCI0.RP00.{WIFI,BTH0}. A missing radio never gates PCI0.
+     MCFG: one allocation, segment 0, buses 0..bus max, at the ADT's ECAM (the static
+       J773gBoardPkg MCFG goes away with this file; a stale one would point at MdePkg's
+       0xE0000000 default).
+@@ -51,2 +53,3 @@
+ #include <Library/DebugLib.h>
++#include <Library/HobLib.h>
+ #include <Library/MemoryAllocationLib.h>
+@@ -55,2 +58,6 @@
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++#include <IndustryStandard/AuraJ773gRadio.h>
++#endif
++
+ #define J773G_PCI_CHIP_ID         0x8132U
+@@ -60,3 +67,4 @@
+ #define J773G_PCI_FLAGS_KNOWN     0x1FU
+-#define J773G_PCI_DART_MODE_MAX   4U
++#define J773G_PCI_DART_CLIENT     4U
++#define J773G_PCI_DART_MODE_MAX   J773G_PCI_DART_CLIENT
+ #define J773G_PCI_PORTS           3U
+@@ -118,6 +126,7 @@ typedef struct {
+   UINT32     MsiCount;
+   BOOLEAN    HaveMac;
+   UINT8      Mac[6];
++  UINT64     RadioBase;   // zero unless PEI and DXE both authenticated the slot
+ } J773G_PCI_LAYOUT;
+ 
+ typedef enum {
+@@ -488,6 +497,32 @@ J773gPciDecode (
+   return J773G_PCI_OK;
+ }
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++STATIC
++UINT64
++J773gPciRadioBase (
++  IN CONST J773G_PCI_LAYOUT       *Layout,
++  IN CONST J773G_RADIO_CANDIDATE  *Candidate,
++  IN CONST VOID                   *Hob,
++  IN UINTN                        HobSize,
++  IN CONST UINT8                  *Image
++  )
++{
++  // AppleDartWirelessCore binds RID 0x100 and 0x101 to SID 1.
++  // Compare the entire packed NWDR (including both sizes and guest top)
++  // before touching memory outside the ordinary DRAM mapping.
++  if (((Layout->Ports & 1U) == 0) || (Layout->DartModeP0 != J773G_PCI_DART_CLIENT) ||
++      (Layout->SecBusP0 != 1) || (Hob == NULL) || (HobSize != sizeof (Candidate->Hob)) ||
++      (CompareMem (Hob, &Candidate->Hob, sizeof (Candidate->Hob)) != 0) ||
++      !J773gRadioAuthenticate (Candidate, Image))
++  {
++    return 0;
++  }
++
++  return Candidate->Hob.ReservationBase;
++}
++#endif
++
+ //
+ // AML writer (ACPI 6.5, section 20).  Every write is bounded; past the buffer only the length
+ // keeps counting, so the builders report 0 for a short buffer and never overrun it.
+@@ -796,6 +831,74 @@ AmlFinish (
+   return W->Length;
+ }
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++STATIC
++VOID
++AmlRadioFunction (
++  IN OUT J773G_AML  *W,
++  IN CONST CHAR8    *Name,
++  IN UINT8          Function
++  )
++{
++  UINTN  Device;
++
++  AmlByte (W, 0x5B);
++  AmlByte (W, 0x82);
++  Device = AmlOpen (W);
++  AmlChars (W, Name, 4);
++  AmlNameInteger (W, "_ADR", Function);
++  AmlClose (W, Device);
++}
++
++STATIC
++VOID
++AmlRadioMethod (
++  IN OUT J773G_AML  *W,
++  IN CONST CHAR8    *Name,
++  IN UINT64         Value
++  )
++{
++  UINTN  Method;
++
++  AmlByte (W, 0x14);
++  Method = AmlOpen (W);
++  AmlChars (W, Name, 4);
++  AmlByte (W, 0);                           // zero arguments, NotSerialized
++  AmlByte (W, 0xA4);                        // Return
++  AmlInteger (W, Value);
++  AmlClose (W, Method);
++}
++
++STATIC
++VOID
++AmlRadioDart (
++  IN OUT J773G_AML  *W,
++  IN UINT64         Base
++  )
++{
++  UINTN  Device;
++
++  // Match NtasiInstallWirelessDartTable and Glass DART_HANDOFF.md.
++  // A _CRS for the reserved pages would cause a Windows resource conflict.
++  // DRTL is the T8110 register aperture within the ADT's 0x20000 range.
++  AmlByte (W, 0x5B);
++  AmlByte (W, 0x82);
++  Device = AmlOpen (W);
++  AmlChars (W, "DRT0", 4);
++  AmlNameString (W, "_HID", "NTAS0011");
++  AmlNameInteger (W, "_UID", 0);
++  AmlNameInteger (W, "_CCA", 1);
++  AmlRadioMethod (W, "DRTB", NTASI_WIRELESS_HANDOFF_V2_DART_BASE);
++  AmlRadioMethod (W, "DRTH", NTASI_WIRELESS_HANDOFF_V2_DART_BASE >> 32);
++  AmlRadioMethod (W, "DRTL", 0x4000);
++  AmlRadioMethod (W, "RSVB", Base);
++  AmlRadioMethod (W, "RSVH", Base >> 32);
++  AmlRadioMethod (W, "RSVS", NTASI_WIRELESS_HANDOFF_V2_RESERVATION_SIZE);
++  AmlNameInteger (W, "_STA", 0x0F);
++  AmlClose (W, Device);
++}
++#endif
++
+ STATIC
+ UINTN
+ J773gPciBuildSsdt (
+@@ -915,6 +1018,14 @@ J773gPciBuildSsdt (
+     Rp = AmlOpen (&W);
+     AmlChars (&W, "RP00", 4);
+     AmlNameInteger (&W, "_ADR", 0);
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++    if (L->RadioBase != 0) {
++      // PCI enumerates 14e4:4434 and 14e4:5f72. Glass reads the board
++      // and module strings from its firmware manifest.
++      AmlRadioFunction (&W, "WIFI", 0);
++      AmlRadioFunction (&W, "BTH0", 1);
++    }
++#endif
+     AmlClose (&W, Rp);
+   }
+ 
+@@ -954,6 +1065,11 @@ J773gPciBuildSsdt (
+   }
+ 
+   AmlClose (&W, Pci0);
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++  if (L->RadioBase != 0) {
++    AmlRadioDart (&W, L->RadioBase);
++  }
++#endif
+   AmlClose (&W, Scope);
+   return AmlFinish (&W);
+ }
+@@ -1079,9 +1195,30 @@ J773gInstallPci0 (
+     DEBUG ((
+       (Decoded == J773G_PCI_NO_RECORD) ? DEBUG_INFO : DEBUG_ERROR,
+       "J773g PCIe: %a; PCI0 and MCFG not published\n",
+       Why
+       ));
+     return EFI_NOT_FOUND;
+   }
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++  if ((Layout.Ports & 1U) != 0) {
++    STATIC CONST EFI_GUID  RadioGuid = NTASI_WIRELESS_DART_RESERVATION_HOB_GUID;
++    VOID                   *GuidHob;
++    J773G_RADIO_CANDIDATE  Radio;
++
++    GuidHob = GetFirstGuidHob (&RadioGuid);
++    if ((GuidHob != NULL) &&
++        J773gRadioRead ((CONST struct boot_args *)(UINTN)FixedPcdGet64 (PcdBootArgsPointer), Chosen, &Radio))
++    {
++      Layout.RadioBase = J773gPciRadioBase (
++                           &Layout,
++                           &Radio,
++                           GET_GUID_HOB_DATA (GuidHob),
++                           GET_GUID_HOB_DATA_SIZE (GuidHob),
++                           (CONST UINT8 *)(UINTN)Radio.Hob.ReservationBase
++                           );
++    }
++  }
++#endif
++
+   Ssdt = AllocateZeroPool (J773G_PCI_SSDT_MAX);
+diff --git a/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/AuraJ773gRadio.h b/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/AuraJ773gRadio.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..552febe63bb81602a74884f43b79e7f84604e70c
+--- /dev/null
++++ b/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/AuraJ773gRadio.h
+@@ -0,0 +1,208 @@
++/** @file
++  J773g /chosen/aura,windows-radio-j773g-v1 and its guest-top NWH2 slot.
++  The receipt locates the slot. Only PEI's authenticated reservation HOB
++  authorizes DXE to read that memory again.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent OR MIT
++**/
++#ifndef AURA_J773G_RADIO_H_
++#define AURA_J773G_RADIO_H_
++
++#include <IndustryStandard/WirelessHandoff.h>
++#include <Library/AppleDTLib.h>
++#ifndef J773G_PCI_HOST_BUILD
++#include <Library/BaseMemoryLib.h>
++#endif
++
++#define J773G_RADIO_PROPERTY  "aura,windows-radio-j773g-v1"
++
++STATIC_ASSERT (NTASI_WIRELESS_HANDOFF_V2_DART_BASE == 0x490000000ULL, "J773g dart-apcie0");
++
++// windows_radio_j773g.py RECEIPT_FMT, little endian. All six steps must
++// have succeeded: rail, link, NWH2, SID 1, RID2SID and MSI.
++typedef struct {
++  UINT32    Signature;
++  UINT16    Version;
++  UINT16    Length;
++  UINT64    Base;
++  UINT64    DartBase;
++  UINT32    DescriptorCrc32;
++  UINT32    Flags;
++  UINT32    WifiId;
++  UINT32    BluetoothId;
++  UINT32    Size;
++  UINT32    Crc32;
++} J773G_RADIO_RECEIPT;
++
++STATIC_ASSERT (sizeof (J773G_RADIO_RECEIPT) == 48, "RJ73 v1 layout");
++
++typedef struct {
++  NTASI_WIRELESS_DART_RESERVATION_HOB    Hob;
++  UINT64                                PhysicalTop;
++  UINT32                                DescriptorCrc32;
++} J773G_RADIO_CANDIDATE;
++
++// No access through the supplied physical address until all checks pass.
++// boot_args is the copy EarlySetup made after aura reduced mem_size.
++STATIC
++inline
++BOOLEAN
++J773gRadioDecode (
++  IN  CONST struct boot_args  *Args,
++  IN  CONST VOID              *Data,
++  IN  UINTN                   Length,
++  OUT J773G_RADIO_CANDIDATE   *Candidate
++  )
++{
++  J773G_RADIO_RECEIPT  Receipt;
++  UINT64               Actual;
++  UINT64               DramBase;
++  UINT64               GuestTop;
++  UINT64               PhysicalTop;
++
++  if ((Data == NULL) || (Length != sizeof (Receipt)) || (Args == NULL)) {
++    return FALSE;
++  }
++
++  // ADT properties need only be 4-byte aligned.
++  CopyMem (&Receipt, Data, sizeof (Receipt));
++  if ((Receipt.Signature != SIGNATURE_32 ('R', 'J', '7', '3')) ||
++      (Receipt.Version != 1) || (Receipt.Length != sizeof (Receipt)) ||
++      (Receipt.Crc32 != NtasiWirelessCrc32 (&Receipt, 44)) ||
++      (Receipt.Flags != 0x3F) || (Receipt.DescriptorCrc32 == 0) ||
++      (Receipt.WifiId != 0x443414E4U) || (Receipt.BluetoothId != 0x5F7214E4U) ||
++      (Receipt.DartBase != NTASI_WIRELESS_HANDOFF_V2_DART_BASE) ||
++      (Receipt.Size != NTASI_WIRELESS_HANDOFF_V2_RESERVATION_SIZE) ||
++      ((Receipt.Base & (NTASI_WIRELESS_HANDOFF_V2_PAGE_SIZE - 1)) != 0))
++  {
++    return FALSE;
++  }
++
++  switch (Args->revision) {
++    case 1:
++      Actual = Args->rv1.mem_size_actual;
++      break;
++    case 2:
++      Actual = Args->rv2.mem_size_actual;
++      break;
++    case 3:
++      Actual = Args->rv3.mem_size_actual;
++      break;
++    default:
++      return FALSE;
++  }
++
++  DramBase = Args->phys_base & ~0xFFFFFFFFULL;
++  if ((DramBase == 0) || (Actual == 0) || (Actual > (1ULL << 40)) ||
++      (Actual > MAX_UINT64 - DramBase) || (Args->mem_size == 0) ||
++      (Args->mem_size > MAX_UINT64 - Args->phys_base))
++  {
++    return FALSE;
++  }
++
++  GuestTop    = Args->phys_base + Args->mem_size;
++  PhysicalTop = DramBase + Actual;
++  // derive_reservation("guest-top") rounds (base - 16 KiB) down to
++  // 64 KiB. Limit the gap to the resulting 16..64 KiB before reading
++  // the slot. A stale PhysTop - 64 KiB points into region-id-81.
++  if ((Receipt.Base < GuestTop) ||
++      (Receipt.Base - GuestTop < NTASI_WIRELESS_HANDOFF_V2_PAGE_SIZE) ||
++      (Receipt.Base - GuestTop > 0x10000ULL) ||
++      (Receipt.Base > PhysicalTop) || (PhysicalTop - Receipt.Base < Receipt.Size))
++  {
++    return FALSE;
++  }
++
++  Candidate->Hob.Signature       = NTASI_WIRELESS_DART_RESERVATION_HOB_SIGNATURE;
++  Candidate->Hob.Version         = NTASI_WIRELESS_DART_RESERVATION_HOB_VERSION;
++  Candidate->Hob.StructureSize   = sizeof (Candidate->Hob);
++  Candidate->Hob.ReservationBase = Receipt.Base;
++  Candidate->Hob.ReservationSize = Receipt.Size;
++  Candidate->Hob.GuestMemoryTop  = GuestTop;
++  Candidate->PhysicalTop         = PhysicalTop;
++  Candidate->DescriptorCrc32     = Receipt.DescriptorCrc32;
++  return TRUE;
++}
++
++STATIC
++inline
++BOOLEAN
++J773gRadioRead (
++  IN  CONST struct boot_args  *Args,
++  IN  dt_node_t               *Chosen,
++  OUT J773G_RADIO_CANDIDATE   *Candidate
++  )
++{
++  CONST VOID    *Data;
++  CONST UINT32  *Id;
++  UINTN         Length;
++
++  Length = 0;
++  Data   = (Chosen == NULL) ? NULL : dt_prop (Chosen, J773G_RADIO_PROPERTY, &Length);
++  if (!J773gRadioDecode (Args, Data, Length, Candidate)) {
++    return FALSE;
++  }
++
++  // PEI runs before the PCI publisher's machine check.
++  Id = dt_prop (Chosen, "chip-id", &Length);
++  if ((Id == NULL) || (Length != sizeof (*Id)) || (*Id != 0x8132U)) {
++    return FALSE;
++  }
++
++  Id = dt_prop (Chosen, "board-id", &Length);
++  return (Id != NULL) && (Length == sizeof (*Id)) && (*Id == 0x2AU);
++}
++
++// Glass AppleDartRuntimeCore.c validates all three inherited pages,
++// including the empty client L2 (which has no CRC). Only the MSI doorbell
++// page is mapped. T8110 PTEs have SP_END at [51:40], PA[43:14] at [39:10].
++STATIC
++inline
++BOOLEAN
++J773gRadioAuthenticate (
++  IN CONST J773G_RADIO_CANDIDATE  *Candidate,
++  IN CONST UINT8                  *Image
++  )
++{
++  CONST NTASI_WIRELESS_HANDOFF_DESCRIPTOR_V2  *Descriptor;
++  CONST NTASI_WIRELESS_DART_RESERVATION_HOB   *Hob;
++  UINTN                                       Index;
++  UINT64                                      Expected;
++  UINT64                                      Entry;
++
++  Hob = &Candidate->Hob;
++  if (!NtasiValidateWirelessHandoffV2Image (
++         Image,
++         Hob->ReservationBase,
++         (UINT32)Hob->ReservationSize,
++         Hob->GuestMemoryTop
++         ))
++  {
++    return FALSE;
++  }
++
++  Descriptor = (CONST VOID *)(Image + NTASI_WIRELESS_HANDOFF_V2_DESCRIPTOR_OFFSET);
++  if ((Descriptor->PhysicalMemoryTop != Candidate->PhysicalTop) ||
++      (Descriptor->DescriptorCrc32 != Candidate->DescriptorCrc32))
++  {
++    return FALSE;
++  }
++
++  for (Index = 0; Index < NTASI_WIRELESS_HANDOFF_V2_DESCRIPTOR_OFFSET / sizeof (Entry); Index++) {
++    Expected = 0;
++    if (Index == 127) {
++      Expected = (0xFFFULL << 40) | ((Descriptor->MsiL2Physical >> 14) << 10) | 1;
++    } else if (Index == 2048 + 2047) {
++      Expected = (0xFFFULL << 40) | ((0xFFFFC000ULL >> 14) << 10) | 1;
++    }
++
++    CopyMem (&Entry, Image + Index * sizeof (Entry), sizeof (Entry));
++    if (Entry != Expected) {
++      return FALSE;
++    }
++  }
++
++  return TRUE;
++}
++
++#endif
+diff --git a/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/WirelessHandoff.h b/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/WirelessHandoff.h
+index 10d916b14a7ab9bcce8195bf4765399db29f9284..98f2ec5a1206bfd74717409436d0054f3ad5c2af 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/WirelessHandoff.h
++++ b/Silicon/Apple/AppleSiliconPkg/Include/IndustryStandard/WirelessHandoff.h
+@@ -154,24 +154,25 @@ NtasiWirelessCrc32 (
+ STATIC
+ inline
+ BOOLEAN
+-NtasiValidateWirelessHandoffV2 (
+-  IN UINT64  Base,
+-  IN UINT32  Size,
+-  IN UINT64  GuestMemoryTop
++NtasiValidateWirelessHandoffV2Image (
++  IN CONST UINT8  *Image,
++  IN UINT64       Base,
++  IN UINT32       Size,
++  IN UINT64       GuestMemoryTop
+   )
+ {
+   CONST NTASI_WIRELESS_HANDOFF_DESCRIPTOR_V2  *Descriptor;
+   NTASI_WIRELESS_HANDOFF_DESCRIPTOR_V2        Copy;
+   UINT32                                      DescriptorCrc;
+ 
+-  if ((Size != NTASI_WIRELESS_HANDOFF_V2_RESERVATION_SIZE) ||
++  if ((Image == NULL) || (Size != NTASI_WIRELESS_HANDOFF_V2_RESERVATION_SIZE) ||
+       ((Base & (NTASI_WIRELESS_HANDOFF_V2_PAGE_SIZE - 1)) != 0) ||
+       (Base > MAX_UINT64 - Size))
+   {
+     return FALSE;
+   }
+ 
+-  Descriptor = (CONST VOID *)(UINTN)(Base + NTASI_WIRELESS_HANDOFF_V2_DESCRIPTOR_OFFSET);
++  Descriptor = (CONST VOID *)(Image + NTASI_WIRELESS_HANDOFF_V2_DESCRIPTOR_OFFSET);
+   if ((Descriptor->Signature != NTASI_WIRELESS_HANDOFF_V2_SIGNATURE) ||
+       (Descriptor->Version != NTASI_WIRELESS_HANDOFF_V2_VERSION) ||
+       (Descriptor->StructureSize != sizeof (*Descriptor)) ||
+@@ -197,13 +198,27 @@ NtasiValidateWirelessHandoffV2 (
+   return (BOOLEAN)((DescriptorCrc != 0) &&
+                    (NtasiWirelessCrc32 (&Copy, sizeof (Copy)) == DescriptorCrc) &&
+                    (NtasiWirelessCrc32 (
+-                      (CONST VOID *)(UINTN)(Base + NTASI_WIRELESS_HANDOFF_V2_L1_OFFSET),
++                      Image + NTASI_WIRELESS_HANDOFF_V2_L1_OFFSET,
+                       NTASI_WIRELESS_HANDOFF_V2_PAGE_SIZE
+                       ) == Descriptor->L1Crc32) &&
+                    (NtasiWirelessCrc32 (
+-                      (CONST VOID *)(UINTN)(Base + NTASI_WIRELESS_HANDOFF_V2_MSI_L2_OFFSET),
++                      Image + NTASI_WIRELESS_HANDOFF_V2_MSI_L2_OFFSET,
+                       NTASI_WIRELESS_HANDOFF_V2_PAGE_SIZE
+                       ) == Descriptor->MsiL2Crc32));
+ }
+ 
++// Identity-mapped firmware callers use physical addresses directly. The
++// image form also permits host validation of the original wire addresses.
++STATIC
++inline
++BOOLEAN
++NtasiValidateWirelessHandoffV2 (
++  IN UINT64  Base,
++  IN UINT32  Size,
++  IN UINT64  GuestMemoryTop
++  )
++{
++  return NtasiValidateWirelessHandoffV2Image ((CONST UINT8 *)(UINTN)Base, Base, Size, GuestMemoryTop);
++}
++
+ #endif
+diff --git a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c
+index a34820fa123af732e74ed3a5d7ee1c482838487e..5a9b643577c79f99278e0d4600cefcc46fee2220 100644
+--- a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c
++++ b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c
+@@ -30,17 +30,24 @@
+ 
+ #include <AppendedRamdisk.h>
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF && defined (NTASI_J773G_RUNTIME_ACPI) && NTASI_J773G_RUNTIME_ACPI
++#define J773G_WIRELESS_HANDOFF  1
++#include <IndustryStandard/AuraJ773gRadio.h>
++#else
++#define J773G_WIRELESS_HANDOFF  0
++#endif
++
+ //Device memory map configuration file for UEFI (this is to help with pagetable initialization)
+ #include <Library/T8132FamilyVirtualMemoryMapDefines.h>
+ 
+ //
+ // T8132 uses APPLE_CORE_SYSTEM_MMIO_RANGE_COUNT (9) core MMIO ranges + 0 PCIe
+-// ranges + DRAM + framebuffer + terminator = 12 descriptors, plus headroom.
++// ranges + DRAM + framebuffer + optional NWH2 + terminator = 13 descriptors.
+ // Keep this in step with the window list in the memory map header.
+ //
+ #define MAX_VIRTUAL_MEMORY_MAP_DESCRIPTORS 16
+ STATIC_ASSERT (
+-  APPLE_CORE_SYSTEM_MMIO_RANGE_COUNT + APPLE_PCIE_MMIO_RANGE_COUNT + 3 <= MAX_VIRTUAL_MEMORY_MAP_DESCRIPTORS,
++  APPLE_CORE_SYSTEM_MMIO_RANGE_COUNT + APPLE_PCIE_MMIO_RANGE_COUNT + 4 <= MAX_VIRTUAL_MEMORY_MAP_DESCRIPTORS,
+   "T8132 virtual memory map descriptor table is too small"
+   );
+ 
+@@ -52,7 +59,12 @@ STATIC CONST EFI_GUID  mNtasiAppendedRamdiskLocationHobGuid =
+ 
+ VOID BuildMemoryTypeInformationHob(VOID);
+ 
+-VOID BuildVirtualMemoryMap(OUT ARM_MEMORY_REGION_DESCRIPTOR **VirtualMemoryMap);
++STATIC
++VOID
++BuildVirtualMemoryMap (
++  OUT ARM_MEMORY_REGION_DESCRIPTOR  **VirtualMemoryMap,
++  IN  EFI_PHYSICAL_ADDRESS          WirelessBase
++  );
+ 
+ STATIC VOID InitMmu(IN ARM_MEMORY_REGION_DESCRIPTOR *MemoryTable)
+ {
+@@ -233,9 +245,31 @@ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 U
+   EFI_PHYSICAL_ADDRESS                AppendedTop;
+   NTASI_APPENDED_RAMDISK_LOCATION     AppendedLocation;
+   EFI_STATUS                          Status;
++  EFI_PHYSICAL_ADDRESS                WirelessBase;
++#if J773G_WIRELESS_HANDOFF
++  STATIC CONST EFI_GUID               RadioGuid = NTASI_WIRELESS_DART_RESERVATION_HOB_GUID;
++  CONST struct boot_args              *Args;
++  J773G_RADIO_CANDIDATE               Radio;
++  dt_node_t                           *Chosen;
++#endif
++
++  WirelessBase = 0;
++#if J773G_WIRELESS_HANDOFF
++  // Authenticate before InitMmu, while RAM-HIGH is accessible. iBoot
++  // occupies the top of physical RAM, so there is no fallback probe.
++  Args   = (CONST struct boot_args *)(UINTN)FixedPcdGet64 (PcdBootArgsPointer);
++  Chosen = dt_find ((dt_node_t *)(UINTN)FixedPcdGet64 (PcdAdtPointer), "/chosen");
++  if ((Args != NULL) &&
++      (Args->phys_base == PcdGet64 (PcdSystemMemoryBase)) &&
++      (Args->mem_size == PcdGet64 (PcdSystemMemorySize)) &&
++      J773gRadioRead (Args, Chosen, &Radio) &&
++      J773gRadioAuthenticate (&Radio, (CONST UINT8 *)(UINTN)Radio.Hob.ReservationBase))
++  {
++    WirelessBase = Radio.Hob.ReservationBase;
++  }
++#endif
+ 
+-  // build up virtual memory map
+-  BuildVirtualMemoryMap(&MemoryTable);
++  BuildVirtualMemoryMap (&MemoryTable, WirelessBase);
+ 
+   // Ensure PcdSystemMemorySize has been set
+   ASSERT (PcdGet64 (PcdSystemMemorySize) != 0);
+@@ -466,7 +500,25 @@ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 U
+     return Status;
+   }
+ 
+-  // Build Memory Allocation Hob
++#if J773G_WIRELESS_HANDOFF
++  if (WirelessBase != 0) {
++    // The slot lies outside the reduced system-memory HOB. Describe just
++    // those pages and allocate all of them as reserved. Leave the gap out.
++    BuildResourceDescriptorHob (
++      EFI_RESOURCE_SYSTEM_MEMORY,
++      ResourceAttributes,
++      WirelessBase,
++      Radio.Hob.ReservationSize
++      );
++    BuildMemoryAllocationHob (WirelessBase, Radio.Hob.ReservationSize, EfiReservedMemoryType);
++    if (BuildGuidDataHob (&RadioGuid, &Radio.Hob, sizeof (Radio.Hob)) == NULL) {
++      DEBUG ((DEBUG_ERROR, "J773g radio: reservation HOB unavailable, withholding DRT0\n"));
++    } else {
++      DEBUG ((DEBUG_INFO, "J773g radio: NWH2 reserved at 0x%lx, guest top 0x%lx\n", WirelessBase, SystemMemoryTop));
++    }
++  }
++#endif
++
+   InitMmu (MemoryTable);
+ 
+   if (FeaturePcdGet (PcdPrePiProduceMemoryTypeInformationHob)) {
+@@ -484,10 +536,15 @@ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 U
+  *
+  * @param VirtualMemoryMap - A pointer to a pointer to be used for page table setup.
+  *
+- * does not return anything as the value will be stored in a pointer accessible by MemoryPeim.
++ * @param WirelessBase - authenticated NWH2 base outside system RAM, or zero.
+  *
+  */
+-VOID BuildVirtualMemoryMap(OUT ARM_MEMORY_REGION_DESCRIPTOR **VirtualMemoryMap)
++STATIC
++VOID
++BuildVirtualMemoryMap (
++  OUT ARM_MEMORY_REGION_DESCRIPTOR  **VirtualMemoryMap,
++  IN  EFI_PHYSICAL_ADDRESS          WirelessBase
++  )
+ {
+   ARM_MEMORY_REGION_ATTRIBUTES CacheAttributes;
+   UINTN Index = 0;
+@@ -589,6 +646,16 @@ VOID BuildVirtualMemoryMap(OUT ARM_MEMORY_REGION_DESCRIPTOR **VirtualMemoryMap)
+   VirtualMemoryTable[Index].Length         = PcdGet64(PcdFrameBufferSize);
+   VirtualMemoryTable[Index].Attributes     = ARM_MEMORY_REGION_ATTRIBUTE_UNCACHED_UNBUFFERED;
+ 
++#if J773G_WIRELESS_HANDOFF
++  // Keep the authenticated slot accessible for DXE's second validation.
++  if (WirelessBase != 0) {
++    VirtualMemoryTable[++Index].PhysicalBase = WirelessBase;
++    VirtualMemoryTable[Index].VirtualBase    = WirelessBase;
++    VirtualMemoryTable[Index].Length         = NTASI_WIRELESS_HANDOFF_V2_RESERVATION_SIZE;
++    VirtualMemoryTable[Index].Attributes     = CacheAttributes;
++  }
++#endif
++
+   // End of Table
+   VirtualMemoryTable[++Index].PhysicalBase  = 0;
+   VirtualMemoryTable[Index].VirtualBase     = 0;
+diff --git a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf
+index 2badcc36f6a42aca024005ab07f042697b651cdf..078dc189d2fb429150d31c0145955b75ddad1ddc 100644
+--- a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf
++++ b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf
+@@ -35,6 +35,7 @@
+   HobLib
+   ArmMmuLib
+   AppleDTLib
++  BaseMemoryLib
+   PrintLib
+ 
+ [Guids]
+diff --git a/Tests/test_j773g_pcie_contract.py b/Tests/test_j773g_pcie_contract.py
+index 3741fb306eab8b12426e3fb03ecae558ec5e8568..91baf28d8fdf0968375a59a32bd84e59a226a44c 100644
+--- a/Tests/test_j773g_pcie_contract.py
++++ b/Tests/test_j773g_pcie_contract.py
+@@ -38,9 +38,16 @@ Ways the publication can fail, written down before the code:
+   M14 a builder overruns a short buffer instead of failing;
+   M15 (review) once wired, the board DSDT's static PCI0 template is compiled in as well
+       (NTASI_SOC_HAS_PCIE != 0): \\_SB.PCI0 defined twice.
++  M16 a bad RJ73 (size, CRC, flags, endpoints, DART, stale descriptor) or an out-of-bounds
++      slot causes PEI to reserve memory or read a carveout, or the old top is used.
++  M17 an absent, truncated or inconsistent HOB, or NWH2 changed since PEI, exposes DRT0.
++  M18 DRT0 and the two PCI children appear separately or on a non-client port, or radio
++      changes the old Ethernet-only, empty RP00 or MCFG bytes.
++  M19 the build disables wireless or also installs the generic standalone DRT0.
+ """
+-import os
++import hashlib
+ import re
++import runpy
+ import shutil
+ import struct
+ import subprocess
+@@ -104,7 +111,7 @@ GOOD_ADT = {
+ }
+ ORDER = ("chip", "board", "record", "arm_ac", "arm_sc", "arm_ranges", "compatible", "ac", "sc",
+          "reg", "ranges", "bus_range", "msi_offset", "msi_count", "msi_address", "ports",
+-         "lan_mac")
++         "lan_mac", "boot", "receipt", "image", "hob", "flip")
+ RECORD_VECTOR_CRC = 0x3882DD34   # aura tests/python/test_t8132_pcie_adt.py, same vector
+ 
+ # J773g MMIO this firmware uses (Tests/test_j773g_platform_contract.py J773G_MMIO, live ADT).
+@@ -128,6 +135,44 @@ def record(ports=0x4, p0=0, p2=1, sec0=0, sec2=2, bus_max=8, flags=0x13, msi_fir
+     return body[:28] + struct.pack("<I", c)
+ 
+ 
++# SHA-256 of complete tables emitted by the unmodified publisher on the same GOOD_ADT.
++LEGACY_SSDT = {
++    1: "bace6d34c7de410c50df9a1f449a0ff4c07862bd365b9f0f457b41437840ed6c",
++    4: "22258f3a187eec42c13f46d7457b1a4d1bcddadf3c9891f9cfb7660be45a4d8f",
++    5: "10961c66b94f05143939f96ede81451d8a3f5a246c719a59b55c9c28eb23c69b",
++}
++LEGACY_MCFG = "dcc99d7ae79a997d1df1d08c093cac8154c145080fd721219f16bdd3573ae491"
++
++# Measured J773g boot_args, then aura windows_radio_j773g.py policy "guest-top".
++PHYS_BASE, MEM_SIZE, ACTUAL = 0x10001374000, 0x3DF54C000 - 0x20000, 0x400000000
++GUEST_TOP = PHYS_BASE + MEM_SIZE
++SLOT, DART = GUEST_TOP + 0x10000, 0x490000000
++BOTH = record(ports=5, p0=4, sec0=1)
++
++
++def radio(slot=SLOT, guest=GUEST_TOP, phys=DRAM[0] + ACTUAL, sid=1, dirty=None, **changes):
++    """Producer wire format. Keep the CRCs valid even for negative semantic cases."""
++    image = bytearray(0x10000)
++    for index, pa in ((127, slot + 0x4000), (2048 + 2047, 0xFFFFC000)):
++        pte = (0xFFF << 40) | (((pa >> 14) & 0x3FFFFFFF) << 10) | 1
++        struct.pack_into("<Q", image, index * 8, pte)
++    if dirty is not None:
++        image[dirty] ^= 1
++    desc = struct.pack("<IHHIHH8Q4I", 0x3248574E, 2, 96, 1, sid, 14, slot, len(image),
++                       guest, phys, DART, slot, slot + 0x4000, slot + 0xC000,
++                       zlib.crc32(image[:0x4000]), zlib.crc32(image[0x4000:0x8000]), 0, 0)
++    image[0xC000:0xC060] = desc
++    crc = zlib.crc32(desc)
++    struct.pack_into("<I", image, 0xC000 + 88, crc)
++    fields = dict(magic=b"RJ73", version=1, length=48, base=slot, dart=DART, dcrc=crc,
++                  flags=0x3F, wifi=0x443414E4, bt=0x5F7214E4, size=0x10000)
++    fields.update(changes)
++    body = struct.pack("<4sHHQQ5I", *fields.values())
++    return dict(record=BOTH, boot=struct.pack("<QQQB", PHYS_BASE, MEM_SIZE, ACTUAL, 3),
++                receipt=body + struct.pack("<I", zlib.crc32(body)), image=bytes(image),
++                hob=struct.pack("<4sHHQQQ", b"NWDR", 1, 32, slot, 0x10000, guest))
++
++
+ def crs_descriptors(aml):
+     """The _CRS resource descriptors of an SSDT, walked byte by byte (ACPI 6.5 6.4): iasl
+     20260408's disassembler prints every resource buffer as a plain Buffer."""
+@@ -168,12 +213,15 @@ HARNESS = r"""
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#define CopyMem memcpy
++#define CompareMem memcmp
+ #include "AuraJ773gPciPublisher.c"
+ 
+ static unsigned char *slurp (const char *path, size_t *len) {
+   FILE *f = fopen (path, "rb"); fseek (f, 0, SEEK_END); *len = (size_t)ftell (f);
+   fseek (f, 0, SEEK_SET); unsigned char *b = malloc (*len ? *len : 1);
+-  if (fread (b, 1, *len, f) != *len) exit (3); fclose (f); return b;
++  if (fread (b, 1, *len, f) != *len) exit (3);
++  fclose (f); return b;
+ }
+ static void spill (const char *dir, const char *name, const UINT8 *b, UINTN n) {
+   char p[4096]; snprintf (p, sizeof p, "%s/%s", dir, name);
+@@ -181,7 +229,7 @@ static void spill (const char *dir, const char *name, const UINT8 *b, UINTN n) {
+ }
+ int main (int argc, char **argv) {
+   size_t len; unsigned char *in = slurp (argv[2], &len);
+-  if (!strcmp (argv[1], "crc")) { printf ("%08x\n", J773gPciCrc32 (in, len)); return 0; }
++  if (!strcmp (argv[1], "crc")) { printf ("%08x\n", J773gPciCrc32 (in, len)); free (in); return 0; }
+   J773G_PCI_BLOB blob[%NBLOB%]; size_t off = 0;
+   for (int i = 0; i < %NBLOB%; i++) {
+     unsigned int n; memcpy (&n, in + off, 4); off += 4;
+@@ -195,8 +243,31 @@ int main (int argc, char **argv) {
+   s.MsiAddress = blob[14]; s.Ports = blob[15]; s.LanMac = blob[16];
+   J773G_PCI_LAYOUT l; J773G_PCI_STATUS st = J773gPciDecode (&s, &l);
+   printf ("%s\n", J773gPciStatusName (st));
+-  if (st != J773G_PCI_OK) return 2;
+-  static UINT8 buf[8192];
++  if (st != J773G_PCI_OK) { free (in); return 2; }
++  // The same receipt, boot_args and NWH2 image as PEI. Physical addresses are data
++  // on the host. Pass the mapped bytes separately, including a possible post-PEI flip.
++  if (blob[17].Size == 25 && blob[19].Size == 0x10000) {
++    const UINT8 *boot = blob[17].Data;
++    struct boot_args args = {0};
++    args.phys_base = J773gPciLe64 (boot);
++    args.mem_size = J773gPciLe64 (boot + 8);
++    args.revision = boot[24];
++    UINT64 actual = J773gPciLe64 (boot + 16);
++    if (args.revision == 1) args.rv1.mem_size_actual = actual;
++    if (args.revision == 2) args.rv2.mem_size_actual = actual;
++    if (args.revision == 3) args.rv3.mem_size_actual = actual;
++    J773G_RADIO_CANDIDATE candidate;
++    if (J773gRadioDecode (&args, blob[18].Data, blob[18].Size, &candidate)) {
++      static UINT8 image[0x10000];
++      memcpy (image, blob[19].Data, sizeof image);
++      if (J773gRadioAuthenticate (&candidate, image)) {
++        spill (argv[3], "pei.hob", (const UINT8 *)&candidate.Hob, sizeof candidate.Hob);
++      }
++      if (blob[21].Size == 4) image[J773gPciLe32 (blob[21].Data) % sizeof image] ^= 1;
++      l.RadioBase = J773gPciRadioBase (&l, &candidate, blob[20].Data, blob[20].Size, image);
++    }
++  }
++  static UINT8 buf[J773G_PCI_SSDT_MAX];
+   UINTN cap = argc > 4 ? (UINTN)strtoul (argv[4], NULL, 0) : sizeof buf;
+   UINTN n = J773gPciBuildSsdt (&l, buf, cap);
+   printf ("ssdt %lu\n", (unsigned long)n);
+@@ -204,6 +275,7 @@ int main (int argc, char **argv) {
+   n = J773gPciBuildMcfg (&l, buf, cap);
+   printf ("mcfg %lu\n", (unsigned long)n);
+   if (n) spill (argv[3], "mcfg.aml", buf, n);
++  free (in);
+   return 0;
+ }
+ """.replace("%NBLOB%", str(len(ORDER)))
+@@ -221,7 +293,10 @@ class J773gPciePublisher(unittest.TestCase):
+         cls.exe = cls.tmp / "harness"
+         subprocess.run([cls.cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
+                         "-Wno-unused-function", "-fsanitize=address,undefined",
+-                        "-DJ773G_PCI_HOST_BUILD", "-include", str(STUB / "Base.h"),
++                        "-DJ773G_PCI_HOST_BUILD", "-DNTASI_ENABLE_WIRELESS_DART_HANDOFF=1",
++                        "-DNTASI_WIRELESS_HANDOFF_V2_DART_BASE=0x490000000ULL",
++                        "-include", str(STUB / "Base.h"), "-I", str(STUB),
++                        "-I", str(SOURCE.parents[2] / "Include"),
+                         "-I", str(SOURCE.parent), "-o", str(cls.exe), str(cls.tmp / "harness.c")],
+                        check=True)
+ 
+@@ -230,7 +305,7 @@ class J773gPciePublisher(unittest.TestCase):
+         shutil.rmtree(cls.tmp, ignore_errors=True)
+ 
+     def run_case(self, name, cap=None, **over):
+-        adt = dict(GOOD_ADT, record=record())
++        adt = dict(GOOD_ADT, record=record(), boot=b"", receipt=b"", image=b"", hob=b"", flip=b"")
+         adt.update(over)
+         blob = b"".join(struct.pack("<I", len(adt[k] or b"")) + (adt[k] or b"") for k in ORDER)
+         out = self.tmp / name
+@@ -244,7 +319,8 @@ class J773gPciePublisher(unittest.TestCase):
+         return res.stdout.split("\n")[0], out
+ 
+     def dsl(self, out):
+-        self.assertIsNotNone(self.iasl, "iasl is required (Homebrew acpica)")
++        if not self.iasl:
++            self.skipTest("iasl unavailable")
+         subprocess.run([self.iasl, "-d", "ssdt.aml"], cwd=out, check=True, capture_output=True)
+         text = (out / "ssdt.dsl").read_text()
+         re_out = subprocess.run([self.iasl, "-p", str(out / "recompiled"), str(out / "ssdt.dsl")],
+@@ -324,6 +400,122 @@ class J773gPciePublisher(unittest.TestCase):
+         self.assertNotIn("RP02", t)
+         self.assertNotIn("LAN0", t)
+ 
++    def legacy(self, name, ports=5, **case):
++        status, out = self.run_case(name, **case)
++        self.assertEqual(status, "ok")
++        for f, digest in (("ssdt", LEGACY_SSDT[ports]), ("mcfg", LEGACY_MCFG)):
++            self.assertEqual(hashlib.sha256((out / (f + ".aml")).read_bytes()).hexdigest(), digest)
++        return out
++
++    def test_no_radio_identical_to_head(self):
++        self.legacy("lan", 4)
++        self.legacy("empty", record=BOTH)
++        self.legacy("only0", 1, record=record(ports=1, p0=4, sec0=1, p2=0, sec2=0))
++        self.legacy("no_hob", **dict(radio(), hob=b""))
++        self.legacy("no_receipt", **dict(radio(), receipt=b""))
++        self.legacy("radio_off_port", 4, **dict(radio(), record=record()))
++        for mode in (1, 2, 3):
++            self.legacy("mode%d" % mode, **dict(radio(), record=record(ports=5, p0=mode, sec0=1)))
++        self.legacy("other_rids", **dict(radio(), record=record(ports=5, p0=4, sec0=3)))
++        for rec in (b"", record(ports=5, p0=4, sec0=1, crc=0)):
++            status, out = self.run_case("bad_radio_pcie", **dict(radio(), record=rec))
++            self.assertIn(status, ("no-record", "bad-crc"))
++            self.assertFalse((out / "ssdt.aml").exists())
++            self.assertFalse((out / "mcfg.aml").exists())
++
++    def test_radio_aml_and_hob(self):
++        case = radio()
++        # Cross-check against the measured vector from aura build_nwh2_v2 + encode_receipt.
++        self.assertEqual(struct.unpack_from("<I", case["receipt"], 24)[0], 0xB3994D8D)
++        self.assertEqual(struct.unpack_from("<I", case["receipt"], 44)[0], 0x86ABB676)
++        status, out = self.run_case("radio", **case)
++        self.assertEqual(status, "ok")
++        self.assertEqual((out / "pei.hob").read_bytes(), case["hob"])
++        raw = (out / "ssdt.aml").read_bytes()
++        self.assertEqual(struct.unpack_from("<I", raw, 4)[0], len(raw))
++        self.assertEqual(sum(raw) & 255, 0)
++        self.assertEqual(hashlib.sha256((out / "mcfg.aml").read_bytes()).hexdigest(), LEGACY_MCFG)
++        old = (self.legacy("compare", record=BOTH) / "ssdt.aml").read_bytes()
++        self.assertEqual(crs_descriptors(raw), crs_descriptors(old))
++        self.assertIn(old[old.index(b"RP02"):], raw)
++        self.assertEqual(raw.count(b"_CRS"), 1)
++        self.assertEqual(raw.count(b"NTAS0011"), 1)
++        t = re.sub(r"//[^\n]*", "", self.dsl(out))
++        self.assertRegex(t, r"Device \(RP00\)\s*\{\s*Name \(_ADR, Zero\)\s*"
++                            r"Device \(WIFI\)\s*\{\s*Name \(_ADR, Zero\)\s*\}\s*"
++                            r"Device \(BTH0\)\s*\{\s*Name \(_ADR, One\)\s*\}\s*\}")
++        self.assertRegex(t, r"Device \(LAN0\)[\s\S]+?\}\s*\}\s*\}\s*Device \(DRT0\)")
++        dart = t.split("Device (DRT0)")[1]
++        for obj in ('_HID, "NTAS0011"', '_UID, Zero', '_STA, 0x0F', '_CCA, One'):
++            self.assertIn("Name (" + obj + ")", dart)
++        for name, value in (("DRTB", DART), ("DRTH", DART >> 32), ("DRTL", 0x4000),
++                            ("RSVB", SLOT), ("RSVH", SLOT >> 32), ("RSVS", 0x10000)):
++            self.assertRegex(dart, r"Method \(%s, 0, NotSerialized\)\s*\{\s*Return \(0x0*%X\)"
++                             % (name, value))
++        self.assertNotIn("_CRS", dart)
++
++    def test_valid_slot_boundaries_and_port0_only(self):
++        for rev, gap in ((1, 0x4000), (2, 0x8000), (3, 0x10000)):
++            # As in aura load_raw(), move phys_base but keep the reduced top.
++            slot = GUEST_TOP + gap
++            case = radio(slot=slot)
++            case["boot"] = struct.pack("<QQQB", PHYS_BASE + 0x10000, MEM_SIZE - 0x10000, ACTUAL, rev)
++            case["record"] = record(ports=1, p0=4, sec0=1, p2=0, sec2=0)
++            status, out = self.run_case("slot%d" % rev, **case)
++            self.assertEqual(status, "ok")
++            raw = (out / "ssdt.aml").read_bytes()
++            self.assertIn(b"DRT0", raw)
++            self.assertIn(b"WIFI", raw)
++            self.assertIn(b"BTH0", raw)
++            self.assertIn(struct.pack("<Q", slot), raw)
++            self.assertNotIn(b"RP02", raw)
++        _, out = self.run_case("short_radio", cap=400, **radio())
++        self.assertFalse((out / "ssdt.aml").exists())
++
++    def test_receipt_and_nwh2_refusals(self):
++        good = radio()
++        receipt = good["receipt"]
++        cases = [radio(**{field: value}) for field, value in (
++            ("magic", b"RJ74"), ("version", 2), ("length", 44), ("flags", 0x37), ("flags", 0x7F),
++            ("wifi", 0), ("bt", 0), ("size", 0x4000), ("dart", DART + 0x4000),
++            ("dirty", 0), ("dirty", 127 * 8), ("dirty", 0x7FF8), ("dirty", 0x8000),
++            ("dcrc", 1), ("sid", 2), ("guest", GUEST_TOP + 0x20000), ("phys", SLOT + 0xFFFF),
++            ("phys", DRAM[0] + ACTUAL + 1), ("slot", SLOT - 1), ("slot", GUEST_TOP),
++            ("slot", DRAM[0] + ACTUAL - 0x10000), ("base", (1 << 64) - 0x4000))]
++        cases += [dict(good, receipt=x) for x in (b"", receipt[:-1], receipt + b"x",
++                                                 receipt[:-1] + bytes([receipt[-1] ^ 1]))]
++        cases += [dict(good, boot=struct.pack("<QQQB", *ba)) for ba in (
++            (PHYS_BASE, MEM_SIZE, ACTUAL, 4), (PHYS_BASE, MEM_SIZE, 0, 3),
++            (PHYS_BASE, MEM_SIZE, SLOT - DRAM[0] + 0xFFFF, 3),
++            (PHYS_BASE, (1 << 64) - 1, ACTUAL, 3), ((1 << 64) - 0x100000, 1, ACTUAL, 3))]
++        cases += [dict(good, image=bytes(0x10000))]
++        for i, case in enumerate(cases):
++            with self.subTest(case=i):
++                out = self.legacy("reject%d" % i, **case)
++                self.assertFalse((out / "pei.hob").exists())
++
++    def test_bad_hob_or_late_corruption_only_withholds_radio(self):
++        good = radio()
++        hob = good["hob"]
++        bad = [hob[:n] for n in (0, 8, 31)] + [hob + bytes(8)]
++        for i in (0, 4, 6, 8, 10, 16, 24):
++            bad.append(hob[:i] + bytes([hob[i] ^ 1]) + hob[i + 1:])
++        for i, value in enumerate(bad):
++            self.legacy("bad_hob%d" % i, **dict(good, hob=value))
++        for offset in (0, 0x4000, 0x8000, 0xC000, 0xC058):
++            out = self.legacy("late%d" % offset, **dict(good, flip=struct.pack("<I", offset)))
++            self.assertEqual((out / "pei.hob").read_bytes(), hob)
++
++    def test_wireless_build_gate(self):
++        defines = runpy.run_path(str(REPO / "Platform/Features.py"))["defines"]
++        key = "BLD_*_NTASI_ENABLE_WIRELESS_DART_HANDOFF"
++        self.assertEqual(dict(defines("j773g"))[key], "1")
++        self.assertEqual(dict(defines("j773g", without=("wireless",)))[key], "0")
++        self.assertIn("DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 1", DSC.read_text())
++        generic = (SOURCE.parent / "AcpiPlatform.c").read_text().split(
++            "Status = NtasiInstallWirelessDartTable (AcpiTable)")[0]
++        self.assertIn("NTASI_J773G_RUNTIME_ACPI", generic.rsplit("#if ", 1)[1])
++
+     # --------------------------------------------------------------- M11
+     def test_mcfg(self):
+         status, out = self.run_case("mcfg")

@@ -1,6 +1,6 @@
 diff -ruN a/aura/hv/__init__.py b/aura/hv/__init__.py
---- a/aura/hv/__init__.py	2026-12-15 17:35:22.906741616 -0300
-+++ b/aura/hv/__init__.py	2026-12-15 17:35:22.913125520 -0300
+--- a/aura/hv/__init__.py	2026-12-15 18:53:05.058309434 -0300
++++ b/aura/hv/__init__.py	2026-12-15 18:53:05.063530286 -0300
 @@ -1091,6 +1091,8 @@
                  return
              if self._windows_paused(reason, code, info):
@@ -56,9 +56,19 @@ diff -ruN a/aura/hv/__init__.py b/aura/hv/__init__.py
      def _windows_serror_continue(self, reason, code, info):
          """--windows-serror continue: a guest SError (the carrier has already printed its
          report) is logged with its frame and the guest resumed where it was taken.  The SError
+@@ -3038,6 +3079,9 @@
+             guest_base = align_up(guest_base, 0x10000)
+         self.guest_base = guest_base
+         mem_top = ram_hi if t8152 else self.u.ba.phys_base + self.u.ba.mem_size
++        if self.windows and not t8152 and getattr(self, "windows_guest_top_trim", 0):
++            # DualBootM4: the J773g radio handoff's NWH2 lives in the trimmed top (guest-top policy).
++            mem_top -= self.windows_guest_top_trim
+         mem_size = mem_top - phys_base
+         if self.windows and (entryoffset < 0 or entryoffset >= len(image) or entryoffset % 4 or
+                              guest_base + image_size > mem_top or mem_size <= 0):
 diff -ruN a/aura/windows_pcie_t8132.py b/aura/windows_pcie_t8132.py
---- a/aura/windows_pcie_t8132.py	2026-12-15 17:35:22.919066508 -0300
-+++ b/aura/windows_pcie_t8132.py	2026-12-15 17:35:22.924741721 -0300
+--- a/aura/windows_pcie_t8132.py	2026-12-15 18:53:05.067309483 -0300
++++ b/aura/windows_pcie_t8132.py	2026-12-15 18:53:05.074091570 -0300
 @@ -446,7 +446,7 @@
              require(mode in (DART_BYPASS, DART_IDENTITY, DART_CLIENT),
                      f"port {P.index} DART callback returned {mode!r}, not a DART mode")

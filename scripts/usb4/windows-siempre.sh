@@ -24,7 +24,9 @@ fallos=0; n=0
 while :; do
   [ -e "$U/PARAR-WINDOWS" ] && { log "PARAR-WINDOWS presente: fin"; exit 0; }
   [ -f /home/deck/dualbootm4-runner/PAUSED ] || { log "el runner no está en pausa: fin (no peleo con él)"; exit 1; }
-  PERFIL=$U/perfil-m7c.json; CARRIER=$U/aura-m7-kpp.bin; MODO=2560x1440@120; unset DBM_PCIE_DART; PRUEBA=""
+  PERFIL=$U/perfil-m7c.json; CARRIER=$U/aura-m7-kpp.bin; MODO=2560x1440@120; unset DBM_PCIE_DART DBM_RADIO_POLICY PC_OVERRIDE; PRUEBA=""
+  # Base probada (m7e con Ethernet desde el 15-dic); la prueba, si existe, va encima y al fallar se aparta.
+  [ -f "$U/windows-siempre.base.env" ] && . "$U/windows-siempre.base.env"
   if [ -f "$ENVF" ]; then . "$ENVF"; PRUEBA=1; fi
   t0=$(date +%s); until gadget || [ $(( $(date +%s)-t0 )) -gt 300 ]; do sleep 5; done
   n=$((n+1)); log "arranque $n: $(basename "$PERFIL"), $(basename "$CARRIER"), HDMI $MODO${DBM_PCIE_DART:+, DART PCIe $DBM_PCIE_DART}${PRUEBA:+ (perfil de prueba)}"

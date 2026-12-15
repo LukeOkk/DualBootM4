@@ -535,3 +535,58 @@ Parche de Codex: /home/deck/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4
 - No puedo compilar el .sys en el portátil: no está el WDK ARM64 y queda 1,5 GB de disco. Vía rápida: parche binario de la constante sobre el .sys de Windows, que se vuelve a firmar con un certificado de prueba propio (PowerShell). Vía buena: EWDK en Windows.
 - proxyclient-m7e: el traspaso registra cfg 0x08/0x2C/0x68/0xBC/0xF4/0xFC del endpoint antes de Windows, para confirmar el valor.
 - Wi-Fi/BT: el ADT del M4 no trae calibraciones. Glass (stage-apple-bcm-wireless-firmware.py, board J773g) exige la taurus-bf de los datos de fábrica (BWCl) para el BT; para el Wi-Fi vale la genérica. Añadido a la visita a macOS: copiar a NTASIXFER builds/wifi-bt-j773g/device-C y el BWCl.
+
+## 15-dic ~21:35Z: Ethernet OK y comienzo del Wi-Fi/BT (puerto 0)
+
+**Ethernet funcionando (20:33Z):**
+- B57Stage 14, ChipId 0x57766000, 1000 Mb/s full dúplex, MSI, DHCP, 137 Mbit/s.
+- MacSource=1 (chip) y MacChipMatchesAcpi=0: el chip da el marcador 00:10:18:00:00:00 y la MAC de Apple solo llega por ACPI (LAN0.MAC0/MAC1). Corregido en Glass (`BcmChooseMac`: primero ACPI, luego chip, luego LAA), en el parche 0004.
+- m7e pasa a ser la base: `windows-siempre.base.env`, que el vigilante carga siempre. `windows-siempre.env` queda solo para pruebas encima de la base; si una prueba falla, se vuelve a m7e y no a m7c.
+
+**Reinicio de las 16:58 (intento 3):** Windows registra Kernel-Power 41 + 6008 sin evento 1074, y el portátil no vio SYSTEM_RESET ni bugcheck. Fue un corte (botón o físico) o un reset del SoC; el driver no estaba cargado.
+
+**Wi-Fi: la reserva del NWH2 no cabe donde dice el contrato.**
+- Medido en el ADT real: entre el final de boot_args (phys_base 0x10001374000 + mem_size 0x3df54c000 = 0x103e08c0000) y PhysTop 0x10400000000 todo son carveouts de iBoot (region-id-4, ..., -81).
+- `region-id-24` es la propia región del sistema: [phys_base, 0x103e08c8000).
+- Por eso «phys-top» (0x103ffff0000) choca con region-id-81, y «highest-free» no encuentra hueco.
+- Nueva política `guest-top` (aura `windows_radio_j773g.derive_reservation`; `DBM_RADIO_POLICY=guest-top`):
+  - NWH2 en [0x103e08b0000, +64 KiB);
+  - boot_args.mem_size de Mu recortado 0x20000, top 0x103e08a0000 (`hv.windows_guest_top_trim`, aplicado en `load_raw`);
+  - se cumple el contrato de DART_HANDOFF.md (guarda de 16 KiB, dentro de DRAM). RAM-HIGH lo mantiene mapeado.
+- Mu debe leer la base del recibo `/chosen/aura,windows-radio-j773g-v1` en vez de derivar PhysTop-64K. Es el encargo a Codex `wifi-mu`, que además pide el HOB de reserva en T8132 MemoryInitPeiLib y DRT0 + RP00 hijos en el SSDT de J773g.
+- Pruebas: aura 97 passed / 2 skipped (radio + PCIe T8132).
+- Prueba de hardware armada: `perfil-m7w.json` (m7e + `"wireless":"j773g-v1"`) con `windows-siempre.env`; respaldo m7e. Se dispara en el próximo reinicio de Windows.
+- Glass fec0f5e8 ya incluye J773g sakhalin (5ea6e352: manifiesto C2, aperturas T8110 PCIe0, calibración opcional). El BT necesita la calibración BWCl de macOS.
+
+## 15-dic ~21:45Z: primer arranque del puerto 0, arreglo de funciones, Mu m7w
+
+**m7w intento 1 (21:20Z):**
+- Raíl gP13 OK, puerto 0 enlazado, 01:00.0 = 14e4:4434 rev 6 (C2), subsistema 106b:4388.
+- Abortó en `_endpoints` con «01:00.0 is 0x443414e4, expected 0x5f7214e4». Causa: en el ADT real, `wlan` y `bluetooth-pcie` no tienen `reg` ni dirección de unidad; su función está en `AAPL,unit-string` (00000000 / 00000001). Los dos quedaban como función 0 y el BT sobrescribía al Wi-Fi en `expect_ids`.
+- Corregido en `t8132_pcie._unit_string` (`tests-dbm/test_unit_string.py`; 97 + 6 pruebas PASS).
+- El vigilante volvió solo a la base m7e: el sistema de base + prueba funciona.
+
+**Mu m7w** (encargo de Codex `wifi-mu`; Codex agotó su cupo al terminar, pero todo quedó verificado). Parche en `t06/0007-mu-j773g-wifi-drt0.patch`:
+- T8132 MemoryInitPeiLib: lee el recibo RJ73 de `/chosen/aura,windows-radio-j773g-v1`, autentica el NWH2 v2 y reserva/mapea 64 KiB más el HOB NWDR.
+- SSDT: `\_SB.DRT0` (NTAS0011, métodos DRTB/DRTH/DRTL/RSVB/RSVH/RSVS) y `RP00.WIFI`/`BTH0`.
+- Sin recibo, el SSDT queda idéntico byte a byte.
+- FD m7w = m7b + parche (sha 684c953e…), en `mu-m6/MACMINI2024_EFI-m7w.fd`. El árbol de Mu volvió a m7d + parche.
+- Prueba armada: `perfil-m7w2.json`.
+
+**Glass (parche 0006):** la BF pasa a opcional en el manifiesto del Wi-Fi de J773g (driver y herramienta) y se añade `resolve --no-calibration`. Con eso el Wi-Fi no depende de la visita a macOS; el BT sí.
+
+## 15-dic 21:51Z: WI-FI FUNCIONANDO (BCM4388 C2 en Windows)
+
+Arranque m7w2 (21:40Z) con aura + Mu m7w:
+- **aura:** puerto 0 enlazado a Gen2 x1; 01:00.0 = 4434 y 01:00.1 = 5f72, subsistema 106b:4388. NWH2 v2 en 0x103dfa3c000; SID 1 armado (shared, packed-from-0). RAM recortada 0x1c000 (el top de este arranque no estaba alineado a 64 KiB).
+- **Mu:** SSD2 J773GPCI (503 B) con DRT0 (NTAS0011), DRTB/DRTH/DRTL/RSVB/RSVH/RSVS y RP00.WIFI/BTH0.
+- **AppleDart (0.8.0.0 y 0.8.1.0):** stage 10, REDY/DSPQ, todos los estados a 0. Reserva, CRC de L1/MSI y TTBR SID 1 = 0x103dfa3d, idénticos a lo que armó aura.
+- **AppleBcmWifi 0.149.2.0, primer intento:** stage 10 FIRMWARE_DOWNLOADED y SIGNATURE_REQUIRED (signed_step 11): faltaba sakhalin.sig. En macOS, `sakhalin.{trx,sig}` son alias de `paradise.{trx,sig}`; la herramienta de IPSW no extrae los alias. El hash de paradise.trx coincide con el de sakhalin.man.
+- **Con sakhalin.sig = paradise.sig:**
+  - signed_step 18 COMPLETE y stage 14 ADAPTER_CREATED (FIRMWARE_READY | DART_CLIENT_ACTIVE).
+  - Shared versión 7, anillos con DMA en la arena del DART (IOVA 0x20004000…). WDI: 8 comandos, 0 rechazados.
+  - Escaneo real (BSS a 2,4 GHz, RSSI -40).
+  - `netsh wlan show networks` da acceso denegado por la privacidad de ubicación de Windows; no se toca.
+- Pendiente: event_mask_get 0xffe9 (BCME_UNSUPPORTED, no bloquea), la conexión (la hace el usuario) y el BT (calibración BF, que da macOS).
+- **Glass 0006 v2:** firma obligatoria en J773g C2 y BF opcional para el Wi-Fi; resolve con `--no-calibration`.
+- **OTP del chip:** chip_id 0x10064388, rev 6, WLMT/a/4.9 (la antena no está en el OTP: X0 sale del ADT).

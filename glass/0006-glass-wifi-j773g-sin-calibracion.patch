@@ -1,0 +1,218 @@
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifiCore.c b/drivers/AppleBcmWifi/AppleBcmWifiCore.c
+index 87ab2c79..598aef54 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifiCore.c
++++ b/drivers/AppleBcmWifi/AppleBcmWifiCore.c
+@@ -2859,11 +2859,18 @@ static const struct apple_bcm_wifi_board kManifestBoards[] = {
+     { "J514s", "apple,j514s", "apple,texa", "texa", "_TEXA_",
+       APPLE_BCM_WIFI_ROLE_BIT(APPLE_BCM_WIFI_ROLE_WIFI_SIGNATURE),
+       kAdtCalibrationNames },
++    /* DualBootM4 (measured 2026-12-15): the BCM4388 C2 stops at
++     * SIGNATURE_REQUIRED (signed-boot step 11) without sakhalin.sig, so the
++     * signature is required on J773g (macOS aliases it to paradise.sig). */
+     { "J773g", "apple,j773g", "apple,sakhalin", "sakhalin", "_SAKHALIN_",
+-      APPLE_BCM_WIFI_ROLE_BIT(APPLE_BCM_WIFI_ROLE_WIFI_SIGNATURE) |
+-          APPLE_BCM_WIFI_ROLE_BIT(APPLE_BCM_WIFI_ROLE_WIFI_CALIBRATION_MSF) |
++      APPLE_BCM_WIFI_ROLE_BIT(APPLE_BCM_WIFI_ROLE_WIFI_CALIBRATION_MSF) |
+           APPLE_BCM_WIFI_ROLE_BIT(
+-              APPLE_BCM_WIFI_ROLE_BLUETOOTH_TAURUS_CALIBRATION),
++              APPLE_BCM_WIFI_ROLE_BLUETOOTH_TAURUS_CALIBRATION) |
++          /* DualBootM4: no Wi-Fi code consumes the Bluetooth BF calibration;
++           * a Wi-Fi-only package (no factory data yet) omits it and
++           * AppleBcmBluetooth keeps refusing such a package. */
++          APPLE_BCM_WIFI_ROLE_BIT(
++              APPLE_BCM_WIFI_ROLE_BLUETOOTH_TAURUS_BF_CALIBRATION),
+       kSakhalinCalibrationNames },
+ };
+ 
+diff --git a/drivers/AppleBcmWifi/tests/AppleBcmWifiManifestJ773gTests.c b/drivers/AppleBcmWifi/tests/AppleBcmWifiManifestJ773gTests.c
+index ea750810..8dc3db71 100644
+--- a/drivers/AppleBcmWifi/tests/AppleBcmWifiManifestJ773gTests.c
++++ b/drivers/AppleBcmWifi/tests/AppleBcmWifiManifestJ773gTests.c
+@@ -45,12 +45,13 @@ struct package {
+     const char *bt_vendor;
+     const char *calibration; /* NULL: role absent */
+     const char *plain_taurus; /* NULL: role absent */
++    int no_bf;                /* 1: bluetooth_taurus_bf_calibration absent */
+ };
+ 
+ static const struct package kJ773g = {
+     "J773g", "apple,j773g", "apple,sakhalin", "sakhalin",
+     "P-sakhalin-X0_M-WLMT_V-a__m-4.9.txt", BT_BIN, BT_PTB, "a",
+-    "wifi-calibration-fdr.bin", NULL,
++    "wifi-calibration-fdr.bin", NULL, 0,
+ };
+ 
+ static void
+@@ -97,9 +98,10 @@ Build(const struct package *p, char *out, size_t size)
+     if (p->plain_taurus != NULL)
+         Entry(out, size, "bluetooth_taurus_calibration", p->plain_taurus, 0);
+     Entry(out, size, "bluetooth_firmware", p->bt_bin, 0);
+-    Entry(out, size, "bluetooth_ptb", p->bt_ptb, 0);
+-    Entry(out, size, "bluetooth_taurus_bf_calibration",
+-          "bluetooth-taurus-calibration-bf.bin", 1);
++    Entry(out, size, "bluetooth_ptb", p->bt_ptb, p->no_bf);
++    if (!p->no_bf)
++        Entry(out, size, "bluetooth_taurus_bf_calibration",
++              "bluetooth-taurus-calibration-bf.bin", 1);
+     strncat(out, "  ]\n}\n", size - strlen(out) - 1);
+ }
+ 
+@@ -162,15 +164,15 @@ TestMeasuredPackage(void)
+     CHECK(AppleBcmWifiManifestRoleIsOptional(
+               &manifest, APPLE_BCM_WIFI_ROLE_BLUETOOTH_TAURUS_CALIBRATION),
+           "J773g plain taurus is optional");
+-    CHECK(AppleBcmWifiManifestRoleIsOptional(&manifest,
+-                                             APPLE_BCM_WIFI_ROLE_WIFI_SIGNATURE),
+-          "the signature stays optional");
++    CHECK(!AppleBcmWifiManifestRoleIsOptional(&manifest,
++                                              APPLE_BCM_WIFI_ROLE_WIFI_SIGNATURE),
++          "the C2 signature is required on J773g");
+     CHECK(!AppleBcmWifiManifestRoleIsOptional(&manifest,
+                                               APPLE_BCM_WIFI_ROLE_WIFI_TXCAP),
+           "txcap stays required on J773g");
+-    CHECK(!AppleBcmWifiManifestRoleIsOptional(
++    CHECK(AppleBcmWifiManifestRoleIsOptional(
+               &manifest, APPLE_BCM_WIFI_ROLE_BLUETOOTH_TAURUS_BF_CALIBRATION),
+-          "the beamforming calibration stays required on J773g");
++          "the beamforming calibration is optional to the J773g Wi-Fi manifest");
+ }
+ 
+ static void
+@@ -180,6 +182,12 @@ TestOptionalAndAlternativeCalibration(void)
+ 
+     p.calibration = NULL;
+     ExpectAccepted(&p, "J773g without a Wi-Fi calibration parses");
++    p.no_bf = 1;
++    ExpectAccepted(&p, "J773g Wi-Fi-only package (no factory data) parses");
++    p.calibration = "sakhalin_gen.cal";
++    ExpectAccepted(&p, "J773g Wi-Fi-only package with the generic calibration parses");
++    p.no_bf = 0;
++    p.calibration = NULL;
+     p.calibration = "sakhalin_gen.cal";
+     ExpectAccepted(&p, "J773g with the generic calibration parses");
+     p.calibration = "wifi-calibration-msf.bin";
+diff --git a/tests/test_stage_apple_bcm_wireless_firmware.py b/tests/test_stage_apple_bcm_wireless_firmware.py
+index 8ffbe87a..243e7ffa 100644
+--- a/tests/test_stage_apple_bcm_wireless_firmware.py
++++ b/tests/test_stage_apple_bcm_wireless_firmware.py
+@@ -377,6 +377,29 @@ class StageJ773gTests(unittest.TestCase):
+             self.p.resolve("drift")
+         self.assertFalse((self.tmp / "y").exists())
+ 
++    def test_wifi_only_package_without_factory_data(self) -> None:
++        # DualBootM4: before the macOS factory data is read, a Wi-Fi-only package (generic
++        # calibration, no Bluetooth BF calibration) resolves and validates; the BF role is
++        # optional to the Wi-Fi manifest on J773g, AppleBcmBluetooth keeps requiring it.
++        out = self.tmp / "wifi-only"
++        STAGE.resolve_package(BOARD, self.p.superset, self.p.otp, out, no_calibration=True)
++        manifest = json.loads((out / "manifest.json").read_text())
++        roles = {e["role"] for e in manifest["files"]}
++        self.assertNotIn("bluetooth_taurus_bf_calibration", roles)
++        self.assertIn("wifi_calibration_msf", roles)
++        msf = [e for e in manifest["files"] if e["role"] == "wifi_calibration_msf"][0]
++        self.assertEqual(msf["source_name"], "sakhalin_gen.cal")
++        self.assertEqual(manifest["capture_provenance"]["calibration"],
++                         {"source": "none", "wifi_cal": "generic"})
++        STAGE.validate_package(out / "manifest.json")
++        for kwargs in ({"factory_cal": self.p.factory_cal}, {"wifi_cal": "fdr"},
++                       {"legacy_alias": True}):
++            with self.assertRaises(STAGE.StageError):
++                STAGE.resolve_package(BOARD, self.p.superset, self.p.otp,
++                                      self.tmp / "bad", no_calibration=True, **kwargs)
++        with self.assertRaises(STAGE.StageError):
++            STAGE.resolve_package(BOARD, self.p.superset, self.p.otp, self.tmp / "bad2")
++
+     def test_validate_rejects_rule_breaks(self) -> None:  # S8
+         package = self.p.resolve()
+         manifest = json.loads((package / "manifest.json").read_text())
+@@ -398,9 +421,6 @@ class StageJ773gTests(unittest.TestCase):
+             "msf name": broken(set_name("wifi_calibration_msf",
+                                         "wifi-calibration-msf.bin")),
+             "usi firmware": broken(set_name("bluetooth_firmware", BT_USI)),
+-            "bf missing": broken(lambda m: m.__setitem__("files", [
+-                e for e in m["files"]
+-                if e["role"] != "bluetooth_taurus_bf_calibration"])),
+             "identity": broken(lambda m: m["machine"].__setitem__(
+                 "board_type", "apple,tokara")),
+         }
+diff --git a/tools/stage-apple-bcm-wireless-firmware.py b/tools/stage-apple-bcm-wireless-firmware.py
+index 08ca496d..892937f8 100644
+--- a/tools/stage-apple-bcm-wireless-firmware.py
++++ b/tools/stage-apple-bcm-wireless-firmware.py
+@@ -176,8 +176,11 @@ BOARDS = {
+          "model": "Mac16,10", "compatible": ["J773gAP", "Mac16,10", "AppleARM"],
+          "board_type": "apple,sakhalin"},
+         ("fdr",),
+-        frozenset({"wifi_signature", "wifi_calibration_msf",
+-                   "bluetooth_taurus_calibration"}),
++        # DualBootM4: bluetooth_taurus_bf_calibration is optional for the Wi-Fi manifest (no
++        # AppleBcmWifi code consumes it); AppleBcmBluetooth still refuses a package without it.
++        # wifi_signature is required: the C2 refuses to boot without sakhalin.sig (2026-12-15).
++        frozenset({"wifi_calibration_msf",
++                   "bluetooth_taurus_calibration", "bluetooth_taurus_bf_calibration"}),
+         (WIFI_FDR_NAME, "sakhalin_gen.cal"),
+         "live ADT/IOService/system_profiler of the unit, 2026-12-13"),
+ }
+@@ -783,17 +786,38 @@ def resolve_package(board: Board, superset_root: pathlib.Path,
+                     factory_cal: Optional[pathlib.Path] = None,
+                     adt_capture: Optional[pathlib.Path] = None,
+                     wifi_cal: Optional[str] = None,
+-                    legacy_alias: bool = False) -> pathlib.Path:
++                    legacy_alias: bool = False,
++                    no_calibration: bool = False) -> pathlib.Path:
+     if output.exists():
+         fail(f"refusing to overwrite an existing package: {output}")
+-    if (factory_cal is None) == (adt_capture is None):
++    if no_calibration:
++        # Wi-Fi-only package before the factory data can be read (Bluetooth refuses it).
++        if factory_cal is not None or adt_capture is not None:
++            fail("--no-calibration excludes --factory-cal and --capture")
++        if "bluetooth_taurus_bf_calibration" in board.required_roles:
++            fail(f"{board.target} requires the Bluetooth calibration; "
++                 "use --factory-cal or --capture")
++        if wifi_cal not in (None, "generic", "none"):
++            fail("--no-calibration takes --wifi-cal generic or none")
++        if legacy_alias:
++            fail("--bt-legacy-cal-alias applies to --factory-cal only")
++    elif (factory_cal is None) == (adt_capture is None):
+         fail("give exactly one calibration source: --factory-cal or --capture")
+     superset = load_superset(board, superset_root)
+     otp_doc = load_otp(board, otp_path)
+     otp = otp_doc["otp"]
+     selected = select_pinned_files(board, superset, otp)
+ 
+-    if factory_cal is not None:
++    if no_calibration:
++        mode = wifi_cal or "generic"
++        calibration = []
++        if mode == "generic":
++            selected["wifi_calibration_msf"] = _generic_calibration(
++                board, superset, otp)
++        elif "wifi_calibration_msf" in board.required_roles:
++            fail(f"{board.target} requires a Wi-Fi calibration")
++        cal_provenance = {"source": "none", "wifi_cal": mode}
++    elif factory_cal is not None:
+         mode = wifi_cal or "fdr"
+         if mode not in ("fdr", "generic", "none"):
+             fail(f"unknown --wifi-cal {mode!r}")
+@@ -1015,6 +1039,10 @@ def main(argv: Optional[list[str]] = None) -> int:
+     resolve.add_argument("--bt-legacy-cal-alias", action="store_true",
+                          help="also stage BTBF as bluetooth_taurus_calibration "
+                               "for Bluetooth drivers that still require it")
++    resolve.add_argument("--no-calibration", action="store_true",
++                         help="Wi-Fi-only package with no factory calibration "
++                              "(boards whose Bluetooth calibration is optional "
++                              "to the Wi-Fi manifest; --wifi-cal generic or none)")
+     resolve.add_argument("--output", type=pathlib.Path, required=True)
+     validate = sub.add_parser("validate", help="re-check a resolved package")
+     validate.add_argument("manifest", type=pathlib.Path)
+@@ -1045,7 +1073,8 @@ def main(argv: Optional[list[str]] = None) -> int:
+                                    factory_cal=args.factory_cal,
+                                    adt_capture=args.capture,
+                                    wifi_cal=args.wifi_cal,
+-                                   legacy_alias=args.bt_legacy_cal_alias)
++                                   legacy_alias=args.bt_legacy_cal_alias,
++                                   no_calibration=args.no_calibration)
+             print(f"{args.board} pinned package resolved: {path}")
+         else:
+             for role, relative, size in validate_package(args.manifest):

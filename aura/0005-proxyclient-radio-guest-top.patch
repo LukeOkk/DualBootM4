@@ -1,0 +1,107 @@
+diff -ruN a/aura/hv/__init__.py b/aura/hv/__init__.py
+--- a/aura/hv/__init__.py	2026-12-15 18:08:47.471286712 -0300
++++ b/aura/hv/__init__.py	2026-12-15 18:24:05.596071956 -0300
+@@ -3079,6 +3079,9 @@
+             guest_base = align_up(guest_base, 0x10000)
+         self.guest_base = guest_base
+         mem_top = ram_hi if t8152 else self.u.ba.phys_base + self.u.ba.mem_size
++        if self.windows and not t8152 and getattr(self, "windows_guest_top_trim", 0):
++            # DualBootM4: the J773g radio handoff's NWH2 lives in the trimmed top (guest-top policy).
++            mem_top -= self.windows_guest_top_trim
+         mem_size = mem_top - phys_base
+         if self.windows and (entryoffset < 0 or entryoffset >= len(image) or entryoffset % 4 or
+                              guest_base + image_size > mem_top or mem_size <= 0):
+diff -ruN a/aura/t8132_pcie.py b/aura/t8132_pcie.py
+--- a/aura/t8132_pcie.py	2026-12-15 18:24:05.582013184 -0300
++++ b/aura/t8132_pcie.py	2026-12-15 18:24:05.586136573 -0300
+@@ -777,6 +777,22 @@
+     return out
+ 
+ 
++def _unit_string(node):
++    """DualBootM4: the live ADT's pci-bridge0 endpoints (wlan, bluetooth-pcie) carry neither a
++    unit address nor reg; their function is AAPL,unit-string ("00000000" / "00000001", measured
++    2026-12-15 on the J773g). Without this both read as function 0 and the second overwrote the
++    first in the expected-ID table (01:00.0 expected 14e4:5f72)."""
++    raw = node.props.get("AAPL,unit-string")
++    if raw is None:
++        return None
++    text = raw.decode("ascii", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
++    text = text.split("\x00", 1)[0].strip()
++    try:
++        return int(text, 16)
++    except ValueError:
++        return None
++
++
+ def _adt_children(node):
+     """A node's device-tree children: a raw ioreg dump also lists IOKit's IOPCIDevice objects
+     (pci-bridge2@2 beside the ADT's pci-bridge2@00020000), which are not ADT nodes."""
+@@ -939,7 +955,9 @@
+             _require(mapper is not None and mapper.parent is not None and
+                      mapper.name.startswith("mapper-"),
+                      f"{c.path()} iommu-parent {ph!r} is not a DART mapper")
+-            unit = c.unit if c.unit is not None else _cells(c, "reg", 0)
++            unit = c.unit if c.unit is not None else _unit_string(c)
++            if unit is None:
++                unit = _cells(c, "reg", 0)
+             fn = unit & 0x7 if unit < 8 else unit & 0xFFFF
+             _require(unit < 8 or unit >> 16 == 0, f"{c.path()} is not device 0")
+             sid, source = _endpoint_sid(idx, c.name, mapper)
+diff -ruN a/aura/windows_radio_j773g.py b/aura/windows_radio_j773g.py
+--- a/aura/windows_radio_j773g.py	2026-12-15 18:08:47.466130605 -0300
++++ b/aura/windows_radio_j773g.py	2026-12-15 18:24:05.591569346 -0300
+@@ -365,8 +365,24 @@
+         return [label for start, size, label in ranges
+                 if base < start + size and start < base + NWH2_SIZE]
+ 
++    trim = 0
+     if policy == "phys-top":
+         base = (phys_top - NWH2_SIZE) & ~(NWH2_PAGE - 1)
++    elif policy == "guest-top":
++        # DualBootM4 (J773g, measured 2026-12-15): everything between the boot_args top and
++        # PhysTop is iBoot carveouts (region-id-24 ... region-id-81), so no slot exists above the
++        # guest.  Take the slot from the top of the guest RAM instead and shrink the boot_args
++        # Mu receives (hv.windows_guest_top_trim): reduced top 64-KiB aligned, 16-KiB guard, then
++        # the 64-KiB NWH2.  RAM-HIGH keeps the slot mapped; Mu reads its base from the receipt.
++        base = (guest_top - NWH2_SIZE) & ~(NWH2_PAGE - 1)
++        reduced = (base - NWH2_PAGE) & ~(0x10000 - 1)
++        trim = guest_top - reduced
++        # The OS region iBoot hands over (region-id-24 here: [phys_base, guest_top + 32 KiB)) is
++        # the guest RAM itself, not a conflict for a slot carved from it.
++        os_regions = {label for start, size, label in ranges
++                      if start <= phys_base and start + size >= guest_top}
++        allow_overlap = tuple(allow_overlap) + tuple(sorted(os_regions))
++        guest_top, floor = reduced, reduced + NWH2_PAGE
+     elif policy == "highest-free":
+         base = (phys_top - NWH2_SIZE) & ~(NWH2_PAGE - 1)
+         while base >= floor and conflicts(base):
+@@ -386,6 +402,7 @@
+         "conflicts": found,
+         "blocking": blocking,
+         "ok": base >= floor and base + NWH2_SIZE <= phys_top and not blocking,
++        "guest_top_trim": trim,
+     }
+ 
+ 
+@@ -601,6 +618,8 @@
+     if sid_plan is None:
+         sid_plan = getattr(hv, "windows_radio_sid_plan", None) or "shared"
+     allow_overlap = tuple(allow_overlap) + tuple(getattr(hv, "windows_radio_allow_overlap", ()))
++    import os
++    policy = os.environ.get("DBM_RADIO_POLICY") or getattr(hv, "windows_radio_policy", None) or policy
+     p, u = hv.p, hv.u
+     adt, ba = u.adt, u.ba
+     identity = read_identity(adt)
+@@ -736,6 +755,11 @@
+     }
+     hv.windows_radio_handoff = receipt
+     hv.windows_radio_trace = trace
++    if reservation.get("guest_top_trim"):
++        # load_raw() hands Mu boot_args.mem_size minus this, so the NWH2 slot is never RAM to Mu.
++        hv.windows_guest_top_trim = reservation["guest_top_trim"]
++        print(f"J773g radio handoff: guest RAM top trimmed by {reservation['guest_top_trim']:#x} "
++              f"to {reservation['guest_top']:#x} (policy {reservation['policy']})", flush=True)
+     print(f"J773g radio handoff: NWH2 v2 @ {reservation['base']:#x}, dart {dart:#x} SID(s) "
+           f"{list(sids)} armed ({sid_plan}, {rid2sid_layout}), port 0 up "
+           f"({receipt['mmio_writes']} writes)", flush=True)

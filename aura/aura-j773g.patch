@@ -1,6 +1,6 @@
 diff -ruN a/docs/j773g-windows.md b/docs/j773g-windows.md
---- a/docs/j773g-windows.md	2026-12-15 17:35:21.970736152 -0300
-+++ b/docs/j773g-windows.md	2026-12-15 17:35:21.975880863 -0300
+--- a/docs/j773g-windows.md	2026-12-15 18:53:04.115304268 -0300
++++ b/docs/j773g-windows.md	2026-12-15 18:53:04.121304301 -0300
 @@ -808,3 +808,25 @@
    `cpufreq: T8132` lines show the first two; only a timed loop on the Mac measures the third.
  - `system_off=poweroff` on J773g: whether `MBSE` = `off1` powers this Mac off (otherwise it
@@ -28,8 +28,8 @@ diff -ruN a/docs/j773g-windows.md b/docs/j773g-windows.md
 +from 0x10211000000 up to the original RAM top. A proxy launch manages its own guest layout.
 +Neither path supports hot removal, suspend or a change of RID.
 diff -ruN a/Makefile b/Makefile
---- a/Makefile	2026-12-15 17:35:21.995736298 -0300
-+++ b/Makefile	2026-12-15 17:35:22.021736450 -0300
+--- a/Makefile	2026-12-15 18:53:04.143304421 -0300
++++ b/Makefile	2026-12-15 18:53:04.149304454 -0300
 @@ -359,7 +359,9 @@
  	mtp_scm.o mtp_dart_t8152.o hid_desc.o input_kbd.o input_tp.o input_ptp.o input_haptics.o \
  	mtp_bringup.o hv_mtp_t8152.o)
@@ -50,8 +50,8 @@ diff -ruN a/Makefile b/Makefile
  
  ifeq ($(SPTM_VIRT),1)
 diff -ruN a/proxyclient/aura/proxy.py b/proxyclient/aura/proxy.py
---- a/proxyclient/aura/proxy.py	2026-12-15 17:35:22.043736578 -0300
-+++ b/proxyclient/aura/proxy.py	2026-12-15 17:35:22.049065030 -0300
+--- a/proxyclient/aura/proxy.py	2026-12-15 18:53:04.174304591 -0300
++++ b/proxyclient/aura/proxy.py	2026-12-15 18:53:04.179304619 -0300
 @@ -854,6 +854,7 @@
      # J773g ESP Stage 2, before the guest: the aura,prev-attempt the standalone boot would give
      # Mu for a project ESP (src/payload.c); other builds and older residents: Bad Command.
@@ -90,8 +90,8 @@ diff -ruN a/proxyclient/aura/proxy.py b/proxyclient/aura/proxy.py
          """Arm the resident's host breaks (aura.hv.WINDOWS_BREAKS bits; 0 disarms) before
          hv.start(): each armed event, once, prints "HV: break at <event> (host request)" and stops
 diff -ruN a/proxyclient/aura/windows_pcie_t8132.py b/proxyclient/aura/windows_pcie_t8132.py
---- a/proxyclient/aura/windows_pcie_t8132.py	2026-12-15 17:35:22.071736742 -0300
-+++ b/proxyclient/aura/windows_pcie_t8132.py	2026-12-15 17:35:22.076899780 -0300
+--- a/proxyclient/aura/windows_pcie_t8132.py	2026-12-15 18:53:04.203304750 -0300
++++ b/proxyclient/aura/windows_pcie_t8132.py	2026-12-15 18:53:04.209304783 -0300
 @@ -446,7 +446,7 @@
              require(mode in (DART_BYPASS, DART_IDENTITY, DART_CLIENT),
                      f"port {P.index} DART callback returned {mode!r}, not a DART mode")
@@ -190,8 +190,8 @@ diff -ruN a/proxyclient/aura/windows_pcie_t8132.py b/proxyclient/aura/windows_pc
      ap.add_argument("--h5", action="store_true", help="BAR0 posted-write test (port 2)")
      ap.add_argument("--bar-sizes", action="store_true")
 diff -ruN a/src/dcp/dptx_phy.c b/src/dcp/dptx_phy.c
---- a/src/dcp/dptx_phy.c	2026-12-15 17:35:22.097736894 -0300
-+++ b/src/dcp/dptx_phy.c	2026-12-15 17:35:22.103079486 -0300
+--- a/src/dcp/dptx_phy.c	2026-12-15 18:53:04.232304909 -0300
++++ b/src/dcp/dptx_phy.c	2026-12-15 18:53:04.239062378 -0300
 @@ -917,7 +917,10 @@
          *type = DPTX_PHY_T8152_ATC;
      else if (adt_is_compatible(adt, node, "dptx-phy,t8152"))
@@ -215,8 +215,8 @@ diff -ruN a/src/dcp/dptx_phy.c b/src/dcp/dptx_phy.c
      else if (adt_is_compatible(adt, node, "dptx-phy,t602x"))
          mask = 0xf;
 diff -ruN a/src/display.c b/src/display.c
---- a/src/display.c	2026-12-15 17:35:22.124737051 -0300
-+++ b/src/display.c	2026-12-15 17:35:22.129898631 -0300
+--- a/src/display.c	2026-12-15 18:53:04.260305062 -0300
++++ b/src/display.c	2026-12-15 18:53:04.267440094 -0300
 @@ -529,6 +529,13 @@
          return -1;
      }
@@ -257,8 +257,8 @@ diff -ruN a/src/display.c b/src/display.c
      bool reinit = false;
      if (!display_mirroring_vram &&
 diff -ruN a/src/display_route.c b/src/display_route.c
---- a/src/display_route.c	2026-12-15 17:35:22.150737203 -0300
-+++ b/src/display_route.c	2026-12-15 17:35:22.157138836 -0300
+--- a/src/display_route.c	2026-12-15 18:53:04.291305232 -0300
++++ b/src/display_route.c	2026-12-15 18:53:04.298090771 -0300
 @@ -175,11 +175,17 @@
       */
      int engine = -1, engines = 0;
@@ -290,8 +290,8 @@ diff -ruN a/src/display_route.c b/src/display_route.c
      if (strlen(engine_name) >= DISPLAY_ROUTE_ALIAS || route_path(route->dcp, engine_name) ||
          disp < 0 || route_dart(arm_io, engine, route->dcp_dart) ||
 diff -ruN a/src/hv/windows/hv_aic.c b/src/hv/windows/hv_aic.c
---- a/src/hv/windows/hv_aic.c	2026-12-15 17:35:22.177737361 -0300
-+++ b/src/hv/windows/hv_aic.c	2026-12-15 17:35:22.201737501 -0300
+--- a/src/hv/windows/hv_aic.c	2026-12-15 18:53:04.322305402 -0300
++++ b/src/hv/windows/hv_aic.c	2026-12-15 18:53:04.327305429 -0300
 @@ -259,6 +259,13 @@
             smp_id());
  }
@@ -322,8 +322,8 @@ diff -ruN a/src/hv/windows/hv_aic.c b/src/hv/windows/hv_aic.c
          if (hv_native_aic_event_read(raw_event, val))
              return true;
 diff -ruN a/src/hv/windows/hv.c b/src/hv/windows/hv.c
---- a/src/hv/windows/hv.c	2026-12-15 17:35:22.225737641 -0300
-+++ b/src/hv/windows/hv.c	2026-12-15 17:35:22.230737670 -0300
+--- a/src/hv/windows/hv.c	2026-12-15 18:53:04.350305555 -0300
++++ b/src/hv/windows/hv.c	2026-12-15 18:53:04.358872736 -0300
 @@ -28,6 +28,7 @@
  #include "hv_logstrip.h"
  #include "hv_platform.h"
@@ -460,8 +460,8 @@ diff -ruN a/src/hv/windows/hv.c b/src/hv/windows/hv.c
          u32 usb_handoff = 1;
          u32 typec = (u32)hv_typec_usb2_ports;
 diff -ruN a/src/hv/windows/hv_exc_undef.c b/src/hv/windows/hv_exc_undef.c
---- a/src/hv/windows/hv_exc_undef.c	2026-12-15 17:35:22.254737810 -0300
-+++ b/src/hv/windows/hv_exc_undef.c	2026-12-15 17:35:22.260737845 -0300
+--- a/src/hv/windows/hv_exc_undef.c	2026-12-15 18:53:04.382305731 -0300
++++ b/src/hv/windows/hv_exc_undef.c	2026-12-15 18:53:04.388305763 -0300
 @@ -500,6 +500,9 @@
      sysop("isb");
  }
@@ -535,8 +535,8 @@ diff -ruN a/src/hv/windows/hv_exc_undef.c b/src/hv/windows/hv_exc_undef.c
              /* Non-Windows EL1 kernel (e.g. WSL2 Linux): redirect EL1t, EL1h, and EL0 sync slots. */
              hv_patch_t8142_undef_vector(HV_VECTOR_SYNC_CURRENT_SP0);
 diff -ruN a/src/hv/windows/hv_status.c b/src/hv/windows/hv_status.c
---- a/src/hv/windows/hv_status.c	2026-12-15 17:35:22.283737979 -0300
-+++ b/src/hv/windows/hv_status.c	2026-12-15 17:35:22.290806062 -0300
+--- a/src/hv/windows/hv_status.c	2026-12-15 18:53:04.410305884 -0300
++++ b/src/hv/windows/hv_status.c	2026-12-15 18:53:04.415305911 -0300
 @@ -1,3 +1,5 @@
 +#include "aic.h"
 +#include "utils.h"
@@ -574,8 +574,8 @@ diff -ruN a/src/hv/windows/hv_status.c b/src/hv/windows/hv_status.c
      hv_gpu_sum(s->guest_s, s->con_dropped);
  }
 diff -ruN a/src/hv/windows/hv_t8132_probe.c b/src/hv/windows/hv_t8132_probe.c
---- a/src/hv/windows/hv_t8132_probe.c	2026-12-15 17:35:22.311738143 -0300
-+++ b/src/hv/windows/hv_t8132_probe.c	2026-12-15 17:35:22.318038367 -0300
+--- a/src/hv/windows/hv_t8132_probe.c	2026-12-15 18:53:04.438306037 -0300
++++ b/src/hv/windows/hv_t8132_probe.c	2026-12-15 18:53:04.445081879 -0300
 @@ -102,6 +102,23 @@
      t8132_audio = t8132_setting("audio", spec, origin, "off", "j773g-v1");
  }
@@ -601,8 +601,8 @@ diff -ruN a/src/hv/windows/hv_t8132_probe.c b/src/hv/windows/hv_t8132_probe.c
  {
      return t8132_power_off;
 diff -ruN a/src/hv/windows/hv_t8132_probe.h b/src/hv/windows/hv_t8132_probe.h
---- a/src/hv/windows/hv_t8132_probe.h	2026-12-15 17:35:22.338738300 -0300
-+++ b/src/hv/windows/hv_t8132_probe.h	2026-12-15 17:35:22.344181544 -0300
+--- a/src/hv/windows/hv_t8132_probe.h	2026-12-15 18:53:04.467306196 -0300
++++ b/src/hv/windows/hv_t8132_probe.h	2026-12-15 18:53:04.473306229 -0300
 @@ -52,6 +52,10 @@
  void hv_t8132_set_audio_spec(const char *spec, const char *origin);
  bool hv_t8132_audio_requested(void);
@@ -616,7 +616,7 @@ diff -ruN a/src/hv/windows/hv_t8132_probe.h b/src/hv/windows/hv_t8132_probe.h
  
 diff -ruN a/src/j773g_usb4.c b/src/j773g_usb4.c
 --- a/src/j773g_usb4.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/src/j773g_usb4.c	2026-12-15 17:35:22.365738458 -0300
++++ b/src/j773g_usb4.c	2026-12-15 18:53:04.498306366 -0300
 @@ -0,0 +1,1597 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
@@ -2217,7 +2217,7 @@ diff -ruN a/src/j773g_usb4.c b/src/j773g_usb4.c
 +}
 diff -ruN a/src/j773g_usb4.h b/src/j773g_usb4.h
 --- a/src/j773g_usb4.h	1969-12-31 21:00:00.000000000 -0300
-+++ b/src/j773g_usb4.h	2026-12-15 17:35:22.387506163 -0300
++++ b/src/j773g_usb4.h	2026-12-15 18:53:04.525306514 -0300
 @@ -0,0 +1,89 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef J773G_USB4_H
@@ -2309,8 +2309,8 @@ diff -ruN a/src/j773g_usb4.h b/src/j773g_usb4.h
 +
 +#endif
 diff -ruN a/src/payload.c b/src/payload.c
---- a/src/payload.c	2026-12-15 17:35:22.409738715 -0300
-+++ b/src/payload.c	2026-12-15 17:35:22.414767942 -0300
+--- a/src/payload.c	2026-12-15 18:53:04.548306640 -0300
++++ b/src/payload.c	2026-12-15 18:53:04.553556033 -0300
 @@ -77,10 +77,10 @@
  /* winmu=<partition-uuid>;<path> (same spec format as rust_load_image()) */
  static char *winmu_spec = NULL;
@@ -2364,8 +2364,8 @@ diff -ruN a/src/payload.c b/src/payload.c
  #ifdef SPTM_VIRT_ESP
      } else if (IS_VAR("macos=")) {
 diff -ruN a/src/proxy.c b/src/proxy.c
---- a/src/proxy.c	2026-12-15 17:35:22.437738878 -0300
-+++ b/src/proxy.c	2026-12-15 17:35:22.442921164 -0300
+--- a/src/proxy.c	2026-12-15 18:53:04.576306793 -0300
++++ b/src/proxy.c	2026-12-15 18:53:04.582306826 -0300
 @@ -12,6 +12,7 @@
  #include "hv.h"
  #include "hv_sprr.h"
@@ -2387,8 +2387,8 @@ diff -ruN a/src/proxy.c b/src/proxy.c
              /*
               * args[0]: the events (HV_WINDOWS_BREAK_*, hv.h) after which the guest stops once at
 diff -ruN a/src/proxy.h b/src/proxy.h
---- a/src/proxy.h	2026-12-15 17:35:22.464739036 -0300
-+++ b/src/proxy.h	2026-12-15 17:35:22.469739065 -0300
+--- a/src/proxy.h	2026-12-15 18:53:04.605306952 -0300
++++ b/src/proxy.h	2026-12-15 18:53:04.611978767 -0300
 @@ -172,6 +172,7 @@
      /* 0xc90: proposed P_HV_WINDOWS_T8132_QUIRKS (proxyclient windows_j773g.py). */
      P_HV_WINDOWS_BREAK = 0xc91,
@@ -2398,8 +2398,8 @@ diff -ruN a/src/proxy.h b/src/proxy.h
      P_FB_INIT = 0xd00,
      P_FB_SHUTDOWN,
 diff -ruN a/src/usb.c b/src/usb.c
---- a/src/usb.c	2026-12-15 17:35:22.492739199 -0300
-+++ b/src/usb.c	2026-12-15 17:35:22.498019663 -0300
+--- a/src/usb.c	2026-12-15 18:53:04.635307117 -0300
++++ b/src/usb.c	2026-12-15 18:53:04.640307144 -0300
 @@ -7,6 +7,11 @@
  #include "boot_options.h"
  #include "dart.h"
@@ -2472,8 +2472,8 @@ diff -ruN a/src/usb.c b/src/usb.c
          if (usb_drd_get_regs(idx, &regs) < 0)
              continue;
 diff -ruN a/src/usb.h b/src/usb.h
---- a/src/usb.h	2026-12-15 17:35:22.520739363 -0300
-+++ b/src/usb.h	2026-12-15 17:35:22.526193459 -0300
+--- a/src/usb.h	2026-12-15 18:53:04.662307264 -0300
++++ b/src/usb.h	2026-12-15 18:53:04.668307297 -0300
 @@ -14,6 +14,9 @@
  extern struct iodev_ops iodev_usb_ops;
  
@@ -2486,7 +2486,7 @@ diff -ruN a/src/usb.h b/src/usb.h
  void usb_iodev_init(void);
 diff -ruN a/tests/python/test_j773g_usb4.py b/tests/python/test_j773g_usb4.py
 --- a/tests/python/test_j773g_usb4.py	1969-12-31 21:00:00.000000000 -0300
-+++ b/tests/python/test_j773g_usb4.py	2026-12-15 17:35:22.565739625 -0300
++++ b/tests/python/test_j773g_usb4.py	2026-12-15 18:53:04.690307418 -0300
 @@ -0,0 +1,800 @@
 +# SPDX-License-Identifier: MIT
 +"""Offline J773g USB4 test. No serial module, proxy connection or I/O devices.
@@ -3289,8 +3289,8 @@ diff -ruN a/tests/python/test_j773g_usb4.py b/tests/python/test_j773g_usb4.py
 +    assert not stage_writes(hw, CFG + 0x300004)
 +    assert not hw.ops
 diff -ruN a/tests/python/test_windows_t8132_quirks.py b/tests/python/test_windows_t8132_quirks.py
---- a/tests/python/test_windows_t8132_quirks.py	2026-12-15 17:35:22.588739760 -0300
-+++ b/tests/python/test_windows_t8132_quirks.py	2026-12-15 17:35:22.594902139 -0300
+--- a/tests/python/test_windows_t8132_quirks.py	2026-12-15 18:53:04.713307544 -0300
++++ b/tests/python/test_windows_t8132_quirks.py	2026-12-15 18:53:04.718307571 -0300
 @@ -657,7 +657,7 @@
      # aura.cfg wins over the Stage 2's line, per key, as for quirks=; all go through one parser.
      payload = (ROOT / "src/payload.c").read_text()
@@ -3315,7 +3315,7 @@ diff -ruN a/tests/python/test_windows_t8132_quirks.py b/tests/python/test_window
      standalone = _function(hv, "int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)\n{")
 diff -ruN a/tests/usb4/j773g_sim.c b/tests/usb4/j773g_sim.c
 --- a/tests/usb4/j773g_sim.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/tests/usb4/j773g_sim.c	2026-12-15 17:35:22.615739917 -0300
++++ b/tests/usb4/j773g_sim.c	2026-12-15 18:53:04.744307714 -0300
 @@ -0,0 +1,230 @@
 +/* SPDX-License-Identifier: MIT */
 +/* Compile the actual service into a Linux test DSO. All devices are callbacks,

@@ -1,8 +1,16 @@
 diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.dsc b/Platform/MacMini2024Pkg/MacMini2024.dsc
---- a/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 17:35:22.672740250 -0300
-+++ b/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 17:35:22.678072513 -0300
-@@ -27,6 +27,10 @@
-   # once T8132FamilyPkg's MemoryInitPeiLib calls NtasiDeriveWirelessReservation (integrator).
+--- a/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 18:53:04.799308015 -0300
++++ b/Platform/MacMini2024Pkg/MacMini2024.dsc	2026-12-15 18:53:04.804098190 -0300
+@@ -22,11 +22,15 @@
+   # J773g's measured /chosen dram-size (0x400000000), its smallest configuration.
+   DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x400000000
+   PLATFORM_NAME                  = MacMini2024
+-  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 0
+-  # J773g dart-apcie0 (T8132, ADT /arm-io/dart-apcie0, dart,t8110). Turn the handoff on only
+-  # once T8132FamilyPkg's MemoryInitPeiLib calls NtasiDeriveWirelessReservation (integrator).
++  # J773g dart-apcie0 (ADT /arm-io/dart-apcie0, dart,t8110). PEI authenticates
++  # the guest-top slot named by aura's RJ73 receipt before publishing its HOB.
++  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 1
    DEFINE NTASI_WIRELESS_DART_BASE = 0x490000000ULL
    DEFINE NTASI_ENABLE_XHC2 = 1
 +  # The Corsair NVMe behind the USB4 PCIe tunnel of rear port 1 (acio0/apciec0), brought up by
@@ -25,8 +33,8 @@ diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.dsc b/Platform/MacMini2024Pkg/Ma
    # The boot record of each attempt on the project ESP (aura docs/j773g-windows.md).
    AppleSiliconPkg/Drivers/AuraBootLogDxe/AuraBootLogDxe.inf
 diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.fdf b/Platform/MacMini2024Pkg/MacMini2024.fdf
---- a/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 17:35:22.699740407 -0300
-+++ b/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 17:35:22.705733623 -0300
+--- a/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 18:53:04.825308157 -0300
++++ b/Platform/MacMini2024Pkg/MacMini2024.fdf	2026-12-15 18:53:04.830913804 -0300
 @@ -165,8 +165,11 @@
    # PCIe Support (required to bring up USB-A among other fun stuff)
    #
@@ -42,20 +50,189 @@ diff -ruN a/Platform/MacMini2024Pkg/MacMini2024.fdf b/Platform/MacMini2024Pkg/Ma
    #
    # Virtual Keyboard
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c
---- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 17:35:22.729740582 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 17:35:22.736392431 -0300
-@@ -51,6 +51,10 @@
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 18:53:04.853308311 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c	2026-12-15 18:53:04.857308333 -0300
+@@ -26,6 +26,8 @@
+       No _OSC, no _PRx/_PSx/_PRW/_S0W and no PMGR words in _CRS: the APCIe power domains are
+       shared with ANS and are never Windows' to switch (GLASS MU-CONTRACT 3.2).  No MSI frame:
+       AicHal registers the J773g bank (AIC 1506..1601, doorbell 0xfffff000, data base 0).
++      Port 0 in guest-client mode with the authenticated NWH2 HOB also gets
++      \_SB.DRT0 and PCI0.RP00.{WIFI,BTH0}. A missing radio never gates PCI0.
+     MCFG: one allocation, segment 0, buses 0..bus max, at the ADT's ECAM (the static
+       J773gBoardPkg MCFG goes away with this file; a stale one would point at MdePkg's
+       0xE0000000 default).
+@@ -49,8 +51,17 @@
+ #include <Library/AppleDTLib.h>
+ #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
++#include <Library/HobLib.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/PcdLib.h>
 +#include <Library/BaseLib.h>
 +#include <Library/IoLib.h>
 +#include <Library/DxeServicesTableLib.h>
 +#include <Library/UefiBootServicesTableLib.h>
++#endif
++
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++#include <IndustryStandard/AuraJ773gRadio.h>
  #endif
  
  #define J773G_PCI_CHIP_ID         0x8132U
-@@ -982,6 +986,175 @@
+@@ -58,7 +69,8 @@
+ #define J773G_PCI_RECORD_MAGIC    0x45494350U   // "PCIE"
+ #define J773G_PCI_RECORD_SIZE     32U
+ #define J773G_PCI_FLAGS_KNOWN     0x1FU
+-#define J773G_PCI_DART_MODE_MAX   4U
++#define J773G_PCI_DART_CLIENT     4U
++#define J773G_PCI_DART_MODE_MAX   J773G_PCI_DART_CLIENT
+ #define J773G_PCI_PORTS           3U
+ #define J773G_PCI_REG_ENTRIES     31U           // 7 shared + 8 per port, 3 ports
+ #define J773G_PCI_MSI_FIRST       1506U
+@@ -118,6 +130,7 @@
+   UINT32     MsiCount;
+   BOOLEAN    HaveMac;
+   UINT8      Mac[6];
++  UINT64     RadioBase;   // zero unless PEI and DXE both authenticated the slot
+ } J773G_PCI_LAYOUT;
+ 
+ typedef enum {
+@@ -488,6 +501,32 @@
+   return J773G_PCI_OK;
+ }
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++STATIC
++UINT64
++J773gPciRadioBase (
++  IN CONST J773G_PCI_LAYOUT       *Layout,
++  IN CONST J773G_RADIO_CANDIDATE  *Candidate,
++  IN CONST VOID                   *Hob,
++  IN UINTN                        HobSize,
++  IN CONST UINT8                  *Image
++  )
++{
++  // AppleDartWirelessCore binds RID 0x100 and 0x101 to SID 1.
++  // Compare the entire packed NWDR (including both sizes and guest top)
++  // before touching memory outside the ordinary DRAM mapping.
++  if (((Layout->Ports & 1U) == 0) || (Layout->DartModeP0 != J773G_PCI_DART_CLIENT) ||
++      (Layout->SecBusP0 != 1) || (Hob == NULL) || (HobSize != sizeof (Candidate->Hob)) ||
++      (CompareMem (Hob, &Candidate->Hob, sizeof (Candidate->Hob)) != 0) ||
++      !J773gRadioAuthenticate (Candidate, Image))
++  {
++    return 0;
++  }
++
++  return Candidate->Hob.ReservationBase;
++}
++#endif
++
+ //
+ // AML writer (ACPI 6.5, section 20).  Every write is bounded; past the buffer only the length
+ // keeps counting, so the builders report 0 for a short buffer and never overrun it.
+@@ -796,6 +835,74 @@
+   return W->Length;
+ }
+ 
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++STATIC
++VOID
++AmlRadioFunction (
++  IN OUT J773G_AML  *W,
++  IN CONST CHAR8    *Name,
++  IN UINT8          Function
++  )
++{
++  UINTN  Device;
++
++  AmlByte (W, 0x5B);
++  AmlByte (W, 0x82);
++  Device = AmlOpen (W);
++  AmlChars (W, Name, 4);
++  AmlNameInteger (W, "_ADR", Function);
++  AmlClose (W, Device);
++}
++
++STATIC
++VOID
++AmlRadioMethod (
++  IN OUT J773G_AML  *W,
++  IN CONST CHAR8    *Name,
++  IN UINT64         Value
++  )
++{
++  UINTN  Method;
++
++  AmlByte (W, 0x14);
++  Method = AmlOpen (W);
++  AmlChars (W, Name, 4);
++  AmlByte (W, 0);                           // zero arguments, NotSerialized
++  AmlByte (W, 0xA4);                        // Return
++  AmlInteger (W, Value);
++  AmlClose (W, Method);
++}
++
++STATIC
++VOID
++AmlRadioDart (
++  IN OUT J773G_AML  *W,
++  IN UINT64         Base
++  )
++{
++  UINTN  Device;
++
++  // Match NtasiInstallWirelessDartTable and Glass DART_HANDOFF.md.
++  // A _CRS for the reserved pages would cause a Windows resource conflict.
++  // DRTL is the T8110 register aperture within the ADT's 0x20000 range.
++  AmlByte (W, 0x5B);
++  AmlByte (W, 0x82);
++  Device = AmlOpen (W);
++  AmlChars (W, "DRT0", 4);
++  AmlNameString (W, "_HID", "NTAS0011");
++  AmlNameInteger (W, "_UID", 0);
++  AmlNameInteger (W, "_CCA", 1);
++  AmlRadioMethod (W, "DRTB", NTASI_WIRELESS_HANDOFF_V2_DART_BASE);
++  AmlRadioMethod (W, "DRTH", NTASI_WIRELESS_HANDOFF_V2_DART_BASE >> 32);
++  AmlRadioMethod (W, "DRTL", 0x4000);
++  AmlRadioMethod (W, "RSVB", Base);
++  AmlRadioMethod (W, "RSVH", Base >> 32);
++  AmlRadioMethod (W, "RSVS", NTASI_WIRELESS_HANDOFF_V2_RESERVATION_SIZE);
++  AmlNameInteger (W, "_STA", 0x0F);
++  AmlClose (W, Device);
++}
++#endif
++
+ STATIC
+ UINTN
+ J773gPciBuildSsdt (
+@@ -915,6 +1022,14 @@
+     Rp = AmlOpen (&W);
+     AmlChars (&W, "RP00", 4);
+     AmlNameInteger (&W, "_ADR", 0);
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++    if (L->RadioBase != 0) {
++      // PCI enumerates 14e4:4434 and 14e4:5f72. Glass reads the board
++      // and module strings from its firmware manifest.
++      AmlRadioFunction (&W, "WIFI", 0);
++      AmlRadioFunction (&W, "BTH0", 1);
++    }
++#endif
+     AmlClose (&W, Rp);
+   }
+ 
+@@ -954,6 +1069,11 @@
+   }
+ 
+   AmlClose (&W, Pci0);
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++  if (L->RadioBase != 0) {
++    AmlRadioDart (&W, L->RadioBase);
++  }
++#endif
+   AmlClose (&W, Scope);
+   return AmlFinish (&W);
+ }
+@@ -982,6 +1102,175 @@
    return AmlFinish (&W);
  }
  
@@ -231,7 +408,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
  #if !defined (J773G_PCI_HOST_BUILD)
  
  STATIC
-@@ -1000,6 +1173,199 @@
+@@ -1000,6 +1289,199 @@
    Blob->Size = (Value == NULL) ? 0 : Length;
  }
  
@@ -431,7 +608,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
  STATIC
  EFI_STATUS
  J773gPciInstall (
-@@ -1017,6 +1383,39 @@
+@@ -1017,6 +1499,39 @@
    return AcpiTable->InstallAcpiTable (AcpiTable, Table, Size, &Handle);
  }
  
@@ -471,7 +648,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
  /**
    Publish PCI0 (SSDT "J773GPCI") and the MCFG when aura's /chosen record is valid for this
    ADT.  Called from AuraJ773gRuntimeAcpi.c's ReadyToBoot handler.
-@@ -1041,12 +1440,15 @@
+@@ -1041,12 +1556,15 @@
    UINTN             SsdtSize;
    UINTN             McfgSize;
    EFI_STATUS        Status;
@@ -487,7 +664,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
    Root   = (dt_node_t *)(UINTN)FixedPcdGet64 (PcdAdtPointer);
    Chosen = dt_find (Root, "/chosen");
    ArmIo  = dt_find (Root, "/arm-io");
-@@ -1070,6 +1472,19 @@
+@@ -1070,6 +1588,19 @@
    J773gPciProp (dt_find (Root, "/arm-io/apcie/pci-bridge2/lan-1gb"), "local-mac-address", &Src.LanMac);
  
    Decoded = J773gPciDecode (&Src, &Layout);
@@ -507,9 +684,31 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
    if (Decoded != J773G_PCI_OK) {
      CONST CHAR8  *Why = (Decoded == J773G_PCI_NO_RECORD) ?
                          "no aura,windows-pcie-j773g-v1 record (no link this boot)" :
-@@ -1085,16 +1500,23 @@
+@@ -1084,17 +1615,45 @@
+     return EFI_NOT_FOUND;
    }
  
++#if NTASI_ENABLE_WIRELESS_DART_HANDOFF
++  if ((Layout.Ports & 1U) != 0) {
++    STATIC CONST EFI_GUID  RadioGuid = NTASI_WIRELESS_DART_RESERVATION_HOB_GUID;
++    VOID                   *GuidHob;
++    J773G_RADIO_CANDIDATE  Radio;
++
++    GuidHob = GetFirstGuidHob (&RadioGuid);
++    if ((GuidHob != NULL) &&
++        J773gRadioRead ((CONST struct boot_args *)(UINTN)FixedPcdGet64 (PcdBootArgsPointer), Chosen, &Radio))
++    {
++      Layout.RadioBase = J773gPciRadioBase (
++                           &Layout,
++                           &Radio,
++                           GET_GUID_HOB_DATA (GuidHob),
++                           GET_GUID_HOB_DATA_SIZE (GuidHob),
++                           (CONST UINT8 *)(UINTN)Radio.Hob.ReservationBase
++                           );
++    }
++  }
++#endif
++
    Ssdt = AllocateZeroPool (J773G_PCI_SSDT_MAX);
 -  Mcfg = AllocateZeroPool (J773G_PCI_MCFG_SIZE);
 +  Mcfg = AllocateZeroPool (J773G_PCI_MCFG_SIZE + 16);
@@ -534,8 +733,8 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPu
  
    DEBUG ((
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c
---- a/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c	2026-12-15 17:35:22.760740763 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c	2026-12-15 17:35:22.767045515 -0300
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c	2026-12-15 18:53:04.880308459 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoMmuDxe.c	2026-12-15 18:53:04.886031615 -0300
 @@ -46,6 +46,11 @@
  #include <Protocol/IoMmu.h>
  
@@ -570,7 +769,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/AppleDartIoMmuDxe/AppleDartIoM
                  //
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c
 --- a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	1969-12-31 21:00:00.000000000 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	2026-12-15 17:35:22.790532983 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.c	2026-12-15 18:53:04.908205384 -0300
 @@ -0,0 +1,495 @@
 +/** @file
 +  J773g: register the NVMe that aura reached through the USB4 PCIe tunnel of rear port 1.
@@ -1069,7 +1268,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +}
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf
 --- a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	1969-12-31 21:00:00.000000000 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	2026-12-15 17:35:22.811969293 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4NvmeDxe.inf	2026-12-15 18:53:04.948308831 -0300
 @@ -0,0 +1,50 @@
 +## @file
 +#  J773g (Mac mini M4, T8132): the NVMe behind the USB4/Thunderbolt PCIe tunnel of rear port 1
@@ -1123,7 +1322,7 @@ diff -ruN a/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe/J773gUsb4Nvme
 +  gEfiCpuArchProtocolGuid
 diff -ruN a/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h b/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h
 --- a/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h	1969-12-31 21:00:00.000000000 -0300
-+++ b/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h	2026-12-15 17:35:22.856987951 -0300
++++ b/Silicon/Apple/AppleSiliconPkg/Include/Drivers/AppleDartSharedIdentity.h	2026-12-15 18:53:04.980309006 -0300
 @@ -0,0 +1,21 @@
 +/** @file
 +  The DVA == PA map AppleDartIoMmuDxe builds once for the USB DARTs, published so another owner
