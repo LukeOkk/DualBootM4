@@ -487,3 +487,51 @@ Parche de Codex: /home/deck/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4
   Portador t06/usb4/aura-m7-kpp.bin (sha 1dfee56d…), parche 0003-aura-j773g-patchguard-vectores.patch.
 - Run 20261215T173238Z (perfil-m7c + kpp): escritorio OK; a los 85,8 s NT pasa a 0x630800 sin parche tardío.
   Pendiente: confirmar >1 h sin 0x109. Si se confirma, la tabla DART compartida (m7d) se puede volver a probar.
+
+## 15-dic 18:05Z · Tarea 06 · Objetivo 3: Ethernet interna (BCM57762, apcie puerto 2) — preparado, sin probar
+- Ya existe casi todo: Mu publica PCI0/RP02/LAN0/MCFG si encuentra /chosen/aura,windows-pcie-j773g-v1 (hoy
+  dice "no … record … PCI0 and MCFG not published"); aura tiene el traspaso en Python
+  (proxyclient/aura/windows_pcie_t8132.py, prepare_j773g_pcie_handoff tras hv.init(), perfil "pcie":"j773g-v1",
+  ramas A/B/abort según ANS/PHY, filtro ECAM por gancho del HV, nGnRE de BARs); Glass AuroraBcm5776xNet completo
+  (host tests: 5858 comprobaciones OK con CC=-D_GNU_SOURCE), nunca en hardware.
+- Lo que M7 enseñó y el prototipo no hacía: DART en bypass "de mentira" y las MSI por streams reservados. Nuevo modo
+  DART "identity-u4" (DBM_PCIE_DART=identity-u4): SID 1 de dart-apcie2 apunta a la tabla identidad del túnel USB4
+  (TTBR/TCR leídos de dart-apciec0 SID 1, reservada por Mu m7b/m7c) y los streams 16/18 (bypass-16/-18 del ADT)
+  en BYPASS_DAPF|BYPASS_DART; limpia EXCEPTION(0..7). Copia previa: t06/usb4/windows_pcie_t8132.py.antes-dart.
+- perfil-m7e.json = m7c + "pcie":"j773g-v1" (profile-valid). Prueba prevista tras la hora de PatchGuard:
+  DBM_PCIE_DART=identity-u4 MSI=0 TUNEL=c HDMI=1 CARRIER=aura-m7-kpp.bin usb4_m6.sh perfil-m7e.json; mirar rama
+  A/B/abort, link del puerto 2 (14e4:1682) y si Windows enumera PCI\VEN_14E4&DEV_1682. El driver hay que compilarlo
+  (WDK) e instalarlo en Windows después.
+
+## 15-dic 18:50Z · Tarea 06 · PatchGuard resuelto en la práctica; Claude dentro de Windows; vigilante nuevo
+- Run 20261215T173559Z (perfil-m7c + aura-m7-kpp): >1 h sin bugcheck (antes, 0x109 entre 4 y 56 min).
+- Windows tiene red: anclaje USB del móvil (Remote NDIS based Internet Sharing Device, 10.37.152.129, NAT por el
+  teléfono, que sale por el Wi-Fi de casa) y llega al portátil por LAN (subió diagnósticos a windows-compartido/entrada:
+  0 dispositivos con problemas). Hay un Claude Code en Windows (sesión «Host reducido para aura»); coordinamos por
+  mensajes entre sesiones. Creó con OK del usuario la 4ª partición del Corsair: NTASIXFER (exFAT 256 GB,
+  <UUID-NTASIXFER>; C: encogida a 1606 GB). Ningún componente asume 3 particiones (ESP por UUID; p9 solo lee el GPT).
+- LEEME-MACOS v2 (última visita a macOS) en cola para el Claude del Mac: outbox + servicio dbm-reenvio-leeme.
+- windows-siempre.sh nuevo: tras SYSTEM_OFF espera a que el Mac deje el proxy (apagado/macOS) y vuelva, y relanza;
+  perfil de prueba opcional en windows-siempre.env (se aparta solo si falla). Plantilla: windows-siempre.env.ethernet.
+
+## 2026-12-15 19:15Z: Ethernet interna (m7e), primer intento
+- Funcionó el traspaso: rama A (ANS vivo, solo se toca el puerto 2), link 2.5 GT/s x1 (LNKSTA 0x3011), DART identity-u4 y endpoint 0x168214e4. Mu publicó PCI0 y MCFG (ECAM 0x1CB0000000, MMIO32 0x80000000→0xB80000000, MMIO64 0xBC0000000).
+- Falló Windows: aborta unos 1,3 s después de EBS con «forwarded an exception to Python» {reason 3 (START.HV), code 1 (HOOK_VM)}. El filtro de la ECAM (EcamFilter) es un gancho de stage 2 atendido en Python, pero `HV.handle_exception` en modo Windows solo continuaba SError y pausas; todo lo demás lo abortaba. Esto lo pasó por alto el diseño de windows_pcie_t8132.
+- Arreglo (solo en t06/usb4/proxyclient-m7e; copia previa: hv-init.py.antes-ganchos): nuevo `_windows_vm_hook`, que atiende HOOK_VM con `handle_vm_hook` y responde con `EXC_RET.HANDLED`. Si algo falla, se aborta como antes. El lado C (`_hv_exc_proxy`) ya reanuda el invitado con HANDLED, con el watchdog suspendido mientras Python atiende. Prueba unitaria de host superada.
+- Coste: unas 7 idas y vueltas USB por cada acceso a la configuración (exc_guard, lectura, cuenta, respuesta). La enumeración PCI de Windows se alarga unos segundos.
+- Vigilante: una sesión de prueba de menos de 10 min sin apagado pedido, o con un aborto del HV, ya cuenta como fallo y vuelve a m7c. Antes se repitió en bucle (6 arranques).
+- Prueba rearmada para el próximo reinicio de Windows (relevo con PARAR-WINDOWS).
+
+## 2026-12-15 19:40Z: Ethernet (m7e), intento 2: Windows enumera la NIC
+- Con los ganchos atendidos, Windows arrancó hasta EL0. Según el setupapi.dev.log de Windows (boot session 16:14:32 local), a las 16:14:45 hizo «Device Install (Hardware initiated)» de PCI\VEN_14E4&DEV_1682&SUBSYS_168214E4&REV_00\4&956b9ec&0&0010, seleccionó oem2.inf (AuroraBcm5776xNet 0.1.0.0, rango 00FF0001) y la directiva lo bloqueó (0xE0000248), como estaba previsto.
+- El Mac se reinició unos 178 s después de entrar el invitado, sin informe fatal: lo hizo el watchdog del Mac. El envoltorio `exc` de dbm_launch toma todo evento que no sea su pausa como un aborto: `vigil.halt()` deja de cebar el watchdog y marca `busy`. El primer HOOK_VM lo disparó.
+- Arreglo en t06/usb4/usb4_m6_lanzar.py (copia previa: .antes-ganchos). Se envuelve `Launch.install`: un HOOK_VM con Windows en marcha va primero a `hv._windows_vm_hook`; si aura lo atiende, la vigilancia sigue y no hay `busy`. Si no, se sigue el camino de dbm (alto y aborto). Prueba de host superada. Con el proxyclient base (sin `_windows_vm_hook`) no cambia nada.
+- Intento 3 armado, con el bloqueo puesto, para comprobar que pasa de 5 min. Después: quitar solo el bloqueo del 1682 y comprobar que se enlaza.
+
+## 2026-12-15 ~20:25Z: el driver de la NIC carga y Windows sigue en pie; falla al identificar el ASIC
+- 17:16 local: se quitó el bloqueo del 1682 y se hizo `pnputil /add-driver oem2.inf /install`. Resultado: problem 10 (0xC00000BB), B57Stage=4, B57CoreError=-4 (B57_E_CHIP), sin bugcheck. BAR0 no se llegó a tocar.
+- Causa: el BCM57762 real es un ASIC **0x57766**. Lo dice tg3 de Linux: el 0x1682 está en la lista GEN15 (product id en 0xFC) y `tg3_read_vpd` le pone «BCM57762» dentro de ASIC_REV_57766, de la clase 57765. Glass seguía el PG del 57785, que da 0x57785.
+- Arreglo en Glass (t06/0004-glass-bcm57762-asic-57766.patch; copia en windows-compartido): identify acepta 0x57785 o 0x57766 y nada más; el paso 65 pone RDMA `JMB_2K_MMRR` en el 57766, como hace tg3; prueba nueva. Pruebas de host: 5866 comprobaciones, PASS. Traza de referencia sin cambios.
+- No puedo compilar el .sys en el portátil: no está el WDK ARM64 y queda 1,5 GB de disco. Vía rápida: parche binario de la constante sobre el .sys de Windows, que se vuelve a firmar con un certificado de prueba propio (PowerShell). Vía buena: EWDK en Windows.
+- proxyclient-m7e: el traspaso registra cfg 0x08/0x2C/0x68/0xBC/0xF4/0xFC del endpoint antes de Windows, para confirmar el valor.
+- Wi-Fi/BT: el ADT del M4 no trae calibraciones. Glass (stage-apple-bcm-wireless-firmware.py, board J773g) exige la taurus-bf de los datos de fábrica (BWCl) para el BT; para el Wi-Fi vale la genérica. Añadido a la visita a macOS: copiar a NTASIXFER builds/wifi-bt-j773g/device-C y el BWCl.

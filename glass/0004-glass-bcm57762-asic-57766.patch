@@ -1,0 +1,157 @@
+diff --git a/drivers/AuroraBcm5776xNet/Device.c b/drivers/AuroraBcm5776xNet/Device.c
+index 737ba30e..b0ec91a1 100644
+--- a/drivers/AuroraBcm5776xNet/Device.c
++++ b/drivers/AuroraBcm5776xNet/Device.c
+@@ -338,20 +338,23 @@ BcmChooseMac(_In_ PBCM_DEVICE_CONTEXT Context, _In_ const NET_ADAPTER_LINK_LAYER
+     UCHAR chip[6], acpi[6];
+     BOOLEAN chipOk, acpiOk;
+ 
+-    /* Order of the spec: the chip after the bootcode, then Mu's ACPI copy of
+-     * the ADT lan-1gb local-mac-address, then a flagged random LAA. */
++    /* Platform first, like Linux tg3 (eth_platform_get_mac_address before the
++     * chip): Mu's ACPI copy of the ADT lan-1gb local-mac-address, then the chip
++     * after the bootcode, then a flagged random LAA.  Measured 2026-12-15 on the
++     * J773g: the BCM57762 has no programmed address and reads Broadcom's
++     * placeholder 00:10:18:00:00:00, while ACPI carries Apple's (they differ). */
+     chipOk = b57_read_chip_mac(&Context->Core, chip) ? TRUE : FALSE;
+     acpiOk = BcmAcpiMac(Context, acpi);
+     if (chipOk && acpiOk)
+         gAuroraBcm5776xTelemetry.MacChipMatchesAcpi = RtlEqualMemory(chip, acpi, 6) ? 1u : 0u;
+     else
+         gAuroraBcm5776xTelemetry.MacChipMatchesAcpi = 2u;
+-    if (chipOk) {
+-        RtlCopyMemory(Context->PermanentMac, chip, 6);
+-        Context->MacSource = BCM_MAC_SOURCE_CHIP;
+-    } else if (acpiOk) {
++    if (acpiOk) {
+         RtlCopyMemory(Context->PermanentMac, acpi, 6);
+         Context->MacSource = BCM_MAC_SOURCE_ACPI;
++    } else if (chipOk) {
++        RtlCopyMemory(Context->PermanentMac, chip, 6);
++        Context->MacSource = BCM_MAC_SOURCE_CHIP;
+     } else {
+         LARGE_INTEGER pc = KeQueryPerformanceCounter(NULL);
+ 
+diff --git a/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.c b/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.c
+index fca838fd..610ff17b 100644
+--- a/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.c
++++ b/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.c
+@@ -288,10 +288,11 @@ int b57_identify(b57_core *c)
+             return fail(c, B57_E_IDENTITY);
+         c->warnings |= B57_WARN_FAMILY_DEVICE;
+     }
+-    /* PG p264: Product ID [31:12] must read 0x57785. */
++    /* PG p264: Product ID [31:12] reads 0x57785; the real BCM57762 reads
++     * 0x57766 (tg3 ASIC_REV_57766, same 57765 class).  Nothing else passes. */
+     if (cfg_rd(c, B57_CFG_PRODID_ASICREV, &chip))
+         return fail(c, B57_E_CFG);
+-    if ((chip >> 12) != B57_ASICREV_57785)
++    if ((chip >> 12) != B57_ASICREV_57785 && (chip >> 12) != B57_ASICREV_57766)
+         return fail(c, B57_E_CHIP);
+     c->id = id;
+     c->chip_id = chip;
+@@ -795,7 +796,11 @@ int b57_init_hw(b57_core *c, const uint8_t mac[6])
+     delay(c, 40u);
+     /* Step 65: read DMA, keeping the burst/IPv6/VLAN defaults (p477). */
+     step(c, 65);
+-    setbits(c, B57_RDMA_MODE, B57_DMA_MODE_ENABLE_ALL_ATTN);
++    /* ASIC 57766 (tg3 tg3_reset_hw): JMB_2K_MMRR whenever MTU <= 1500, which
++     * v0 always is (no jumbo ring; every TX BD is one frame <= 1536 bytes). */
++    setbits(c, B57_RDMA_MODE, B57_DMA_MODE_ENABLE_ALL_ATTN |
++                                  ((c->chip_id >> 12) == B57_ASICREV_57766 ?
++                                       B57_RDMA_MODE_JMB_2K_MMRR : 0u));
+     step(c, 66);
+     delay(c, 40u);
+     /* Steps 67-74: the remaining functional blocks in PG order. */
+diff --git a/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.h b/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.h
+index 662072c1..ee653def 100644
+--- a/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.h
++++ b/drivers/AuroraBcm5776xNet/hw/Bcm57765Core.h
+@@ -54,7 +54,7 @@ enum b57_result {
+     B57_E_CFG = -1,        /* config cycle failed */
+     B57_E_ABSENT = -2,     /* config space reads all ones / zero */
+     B57_E_IDENTITY = -3,   /* not 14e4:1682 (or the allowed family) */
+-    B57_E_CHIP = -4,       /* product id is not 0x57785 */
++    B57_E_CHIP = -4,       /* product id is neither 0x57785 nor 0x57766 */
+     B57_E_MEMORY = -5,     /* DMA region too small, misaligned or crosses 4 GiB */
+     B57_E_STATE = -6,      /* call out of order */
+     B57_E_HC_STUCK = -7,   /* host coalescing did not stop (step 49) */
+diff --git a/drivers/AuroraBcm5776xNet/hw/Bcm57765Regs.h b/drivers/AuroraBcm5776xNet/hw/Bcm57765Regs.h
+index e5e8e595..dad98d19 100644
+--- a/drivers/AuroraBcm5776xNet/hw/Bcm57765Regs.h
++++ b/drivers/AuroraBcm5776xNet/hw/Bcm57765Regs.h
+@@ -26,6 +26,11 @@
+ #define B57_PCI_DEVICE_57762           0x1682u /* PG Table 2 p43 */
+ #define B57_ASICREV_57785              0x57785u /* 0xFC[31:12], PG p264 */
+ #define B57_CHIPID_57785_A0            0x57785000u /* A0 metal 0 [bge] */
++/* The BCM57762 itself reads ASIC 0x57766 at 0xFC on real parts (Linux tg3:
++ * ASIC_REV_57766 covers 57762/57766/57782/57786, part number "BCM57762";
++ * both 0x57785 and 0x57766 are the 57765 class there).  Measured 2026-12-15 on
++ * the J773g: 0xFC[31:12] != 0x57785 for 14E4:1682. */
++#define B57_ASICREV_57766              0x57766u
+ 
+ /* ----------------------------------------------------- PCI configuration */
+ #define B57_CFG_ID                     0x00u
+@@ -242,6 +247,7 @@
+ #define B57_BM_MBUF_HIGH_WM            0x4418u
+ #define B57_BM_MBUF_HIGH_WM_VAL        0xA0u /* Table 53 */
+ #define B57_RDMA_MODE                  0x4800u /* p477 */
++#define B57_RDMA_MODE_JMB_2K_MMRR      0x00800000u /* tg3: ASIC 57766 with MTU <= 1500 */
+ #define B57_RDMA_STATUS                0x4804u
+ #define B57_RDMA_MISC_CTRL1            0x4900u /* p485 */
+ #define B57_RDMA_MISC_CQ25155_FIX      (1u << 2)
+diff --git a/drivers/AuroraBcm5776xNet/tests/Bcm57765CoreTests.c b/drivers/AuroraBcm5776xNet/tests/Bcm57765CoreTests.c
+index e4a7ff38..57170079 100644
+--- a/drivers/AuroraBcm5776xNet/tests/Bcm57765CoreTests.c
++++ b/drivers/AuroraBcm5776xNet/tests/Bcm57765CoreTests.c
+@@ -348,6 +348,29 @@ static void test_identify(void)
+     h_free(&h);
+ }
+ 
++/* The real BCM57762 (14E4:1682) reads ASIC 0x57766 at 0xFC (tg3 ASIC_REV_57766):
++ * accepted, no 57785-A0 paths, and RDMA mode gets JMB_2K_MMRR (tg3 tg3_reset_hw). */
++static void test_identify_57766(void)
++{
++    harness h;
++
++    h_init(&h, 0, 1, PARTNER_ALL_ANAR, PARTNER_ALL_GT, 0x40);
++    h.s->cfg[B57_CFG_PRODID_ASICREV >> 2] = 0x57766001u;
++    CHECK_EQ(h_bringup(&h, 1), B57_OK);
++    CHECK_EQ(h.core.chip_id, 0x57766001u);
++    CHECK_EQ(h.core.state, B57_ST_RUNNING);
++    CHECK(no_rule_breaks(&h));
++    CHECK(SREG(&h, B57_RDMA_MODE) & B57_RDMA_MODE_JMB_2K_MMRR);
++    CHECK_EQ(SREG(&h, B57_RDMA_MODE) & 0x3FEu, 0x3FEu);
++    h_free(&h);
++
++    /* The 57785 keeps its register values: no JMB_2K_MMRR. */
++    h_init(&h, 0, 1, PARTNER_ALL_ANAR, PARTNER_ALL_GT, 0x40);
++    CHECK_EQ(h_bringup(&h, 1), B57_OK);
++    CHECK_EQ(SREG(&h, B57_RDMA_MODE) & B57_RDMA_MODE_JMB_2K_MMRR, 0);
++    h_free(&h);
++}
++
+ static void test_reset_sequence(void)
+ {
+     harness h;
+@@ -1416,6 +1439,7 @@ int main(int argc, char **argv)
+     const char *golden = argc > 2 ? argv[2] : "golden/init-trace.txt";
+ 
+     test_identify();
++    test_identify_57766();
+     test_reset_sequence();
+     test_reset_faults();
+     test_init_values_and_order();
+diff --git a/drivers/AuroraBcm5776xNet/tests/Bcm57765Sim.c b/drivers/AuroraBcm5776xNet/tests/Bcm57765Sim.c
+index 3fa59dd1..62aae03d 100644
+--- a/drivers/AuroraBcm5776xNet/tests/Bcm57765Sim.c
++++ b/drivers/AuroraBcm5776xNet/tests/Bcm57765Sim.c
+@@ -1057,7 +1057,7 @@ sim *sim_create(uint32_t faults)
+     CFG(SIM_PCIE_CAP) = 0x00020010u;
+     CFG(SIM_PCIE_CAP + 4u) = 0x00008000u;
+     CFG(SIM_PCIE_CAP + B57_PCIE_DEVCTL_OFF) = 0x00012810u;
+-    CFG(B57_CFG_PRODID_ASICREV) = (faults & SIM_FAULT_WRONG_CHIP) ? 0x57766000u :
++    CFG(B57_CFG_PRODID_ASICREV) = (faults & SIM_FAULT_WRONG_CHIP) ? 0x57780000u :
+                                                                      B57_CHIPID_57785_A0;
+     reg_defaults(s);
+     phy_defaults(s);

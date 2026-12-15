@@ -23,4 +23,22 @@ def setup_adt(hv, *a, **kw):
     print(f"USB4 NVMe: /chosen/{NAME} = {VALUE.hex()}", flush=True)
     return res
 H.HV.setup_adt = setup_adt
+
+# Ganchos de stage 2 con Windows en marcha (filtro ECAM del PCIe interno, perfil pcie j773g-v1):
+# dbm_launch trata todo evento que no sea su pausa como un aborto (deja de cebar el watchdog del Mac
+# y se marca ocupado); un HOOK_VM que aura atiende (HV._windows_vm_hook, proxyclient-m7e) no lo es.
+# Si aura no lo atiende, sigue el camino de dbm_launch (alto de la vigilancia y aborto) como antes.
+_orig_install = dbm_launch.Launch.install
+def install(self, H_, START, EXC_RET, ExcInfo, HV_EVENT, sysreg):
+    _orig_install(self, H_, START, EXC_RET, ExcInfo, HV_EVENT, sysreg)
+    dbm_exc = H_.HV.handle_exception
+    def exc(hv, reason, code, info):
+        if (int(reason) == int(START.HV) and int(code) == int(HV_EVENT.HOOK_VM)
+                and getattr(hv, "windows", False) and hasattr(hv, "_windows_vm_hook")
+                and not self.busy):
+            if hv._windows_vm_hook(reason, code, info):
+                return None
+        return dbm_exc(hv, reason, code, info)
+    H_.HV.handle_exception = exc
+dbm_launch.Launch.install = install
 sys.exit(dbm_launch.main(argv))

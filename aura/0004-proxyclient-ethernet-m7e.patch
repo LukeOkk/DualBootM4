@@ -1,0 +1,171 @@
+diff -ruN a/aura/hv/__init__.py b/aura/hv/__init__.py
+--- a/aura/hv/__init__.py	2026-12-15 17:35:22.906741616 -0300
++++ b/aura/hv/__init__.py	2026-12-15 17:35:22.913125520 -0300
+@@ -1091,6 +1091,8 @@
+                 return
+             if self._windows_paused(reason, code, info):
+                 return
++            if self._windows_vm_hook(reason, code, info):
++                return
+             self._abort_windows_guest(reason, code, info)
+             return
+         self.exc_info = info
+@@ -1342,6 +1344,45 @@
+                 "the host decides", "not contained")
+         return [l for l in self.windows_fatal_lines if any(k in l for k in keys)]
+ 
++    WINDOWS_VM_HOOK_LOG_EVERY = 5000
++
++    def _windows_vm_hook(self, reason, code, info):
++        """A stage-2 HOOK (add_tracer mode HOOK, e.g. the T8132 PCIe ECAM filter) while Windows
++        runs: serviced like outside Windows mode and the guest resumes with the hook's data.
++        Only when a tracer is registered for the address (handle_vm_hook finds its id); any
++        failure falls back to the usual abort.  The carrier holds the HV lock and has its
++        watchdog suspended for the round trip (hv_exc.c _hv_exc_proxy)."""
++        if int(reason) != int(START.HV) or int(code) != int(HV_EVENT.HOOK_VM):
++            return False
++        if not getattr(self, "vm_hooks", None) and not getattr(self, "mmio_maps", None):
++            return False
++        self.exc_info = info
++        self.exc_reason = START.HV
++        self.exc_code = HV_EVENT.HOOK_VM
++        self._in_handler = True
++        handled = False
++        try:
++            ctx = self._load_context()
++            handled = bool(self.handle_vm_hook(ctx))
++            if handled:
++                self._commit_context()
++        except Exception as error:  # noqa: BLE001 - logged, then the usual abort
++            self.log(f"Windows guest: VM hook at {info:#x} failed: {error!r}")
++            handled = False
++        finally:
++            self.ctx = None
++            self._in_handler = False
++        if not handled:
++            return False
++        n = getattr(self, "windows_vm_hooks_served", 0) + 1
++        self.windows_vm_hooks_served = n
++        if n == 1 or n % self.WINDOWS_VM_HOOK_LOG_EVERY == 0:
++            self.log(f"Windows guest: VM hook served ({n} so far)")
++        self.p.exit(EXC_RET.HANDLED)
++        if self._sigint_pending:
++            self._handle_sigint()
++        return True
++
+     def _windows_serror_continue(self, reason, code, info):
+         """--windows-serror continue: a guest SError (the carrier has already printed its
+         report) is logged with its frame and the guest resumed where it was taken.  The SError
+diff -ruN a/aura/windows_pcie_t8132.py b/aura/windows_pcie_t8132.py
+--- a/aura/windows_pcie_t8132.py	2026-12-15 17:35:22.919066508 -0300
++++ b/aura/windows_pcie_t8132.py	2026-12-15 17:35:22.924741721 -0300
+@@ -446,7 +446,7 @@
+             require(mode in (DART_BYPASS, DART_IDENTITY, DART_CLIENT),
+                     f"port {P.index} DART callback returned {mode!r}, not a DART mode")
+             return mode, {"mode": tp.DART_MODE_NAME[mode], "caller": True}
+-        require(policy in ("auto", "bypass", "sid16"), f"unknown DART policy {policy!r}")
++        require(policy in ("auto", "bypass", "sid16", "identity-u4"), f"unknown DART policy {policy!r}")
+         params = {hex(o): hex(m.r32(base + o)) for o in (DART.PARAMS1, DART.PARAMS2,
+                                                          DART.PARAMS3, DART.PARAMS4)}
+         p2 = int(params[hex(DART.PARAMS2)], 16)
+@@ -456,6 +456,8 @@
+         self._apply(base, d.tunables)
+         info = {"params": params, "tunables_applied": len(d.tunables)}
+         req = DART.TCR_BYPASS_DART | DART.TCR_BYPASS_DAPF
++        if policy == "identity-u4":
++            return self._dart_identity_u4(P, routes, info)
+         if policy == "sid16":
+             tcr = m.r32(base + DART.TCR + 4 * 16)
+             if not tcr & DART.TCR_BYPASS_DART:
+@@ -485,6 +487,54 @@
+                            "needs a carrier reservation this proxy prototype does not have; "
+                            "the H-SID16 experiment is dart='sid16'")
+ 
++    # J773g (DualBootM4, 15-dic-2026).  What M7 measured on dart-apciec0, the same dart,t8110
++    # with the same instance layout: (1) a SID "in bypass" by TCR readback still returned garbage
++    # DMA, so the client SID needs a real identity table; (2) the port's own MSI writes travel on
++    # the DART's reserved streams (253/255 there), which must be enabled in bypass or every MSI is
++    # dropped as a DART exception.  dart-apcie2 lists sid 16/17/18 with bypass-16 and bypass-18
++    # (17 is piodma): the same structure, so 16 and 18 get BYPASS_DAPF|BYPASS_DART.  The identity
++    # table is the one the carrier's USB4 service built for dart-apciec0 SID 1 (DVA == PA over the
++    # whole DRAM) and Mu's J773gUsb4NvmeDxe reserves for the OS (profile without the shared-table
++    # adoption, i.e. perfil-m7c): the DART only reads it, so two DARTs can share one root.
++    U4_DART = 0x404000000
++    U4_SID = 1
++    MSI_STREAMS = (16, 18)
++
++    def _dart_identity_u4(self, P, routes, info):
++        m, base = self.mmio, P.dart.base
++        u4_ttbr = m.r32(self.U4_DART + DART.TTBR + 4 * self.U4_SID)
++        u4_tcr = m.r32(self.U4_DART + DART.TCR + 4 * self.U4_SID)
++        require(u4_ttbr & 1 and u4_tcr & DART.TCR_TRANSLATE,
++                f"dart-apciec0 SID {self.U4_SID} has no identity table (TTBR {u4_ttbr:#x}, "
++                f"TCR {u4_tcr:#x}): bring the USB4 tunnel up first (carrier service)")
++        sids = sorted({s for _, s in routes})
++        for s in sids:
++            m.w32(base + DART.TCR + 4 * s, 0)
++            m.w32(base + DART.TTBR + 4 * s, u4_ttbr)
++            m.w32(base + DART.TCR + 4 * s, u4_tcr)
++            m.w32(base + DART.ENABLE_STREAMS + 4 * (s >> 5), 1 << (s & 31))
++            self._flush(base, s)
++            got = (m.r32(base + DART.TTBR + 4 * s), m.r32(base + DART.TCR + 4 * s))
++            require(got == (u4_ttbr, u4_tcr),
++                    f"{P.dart.path}: SID {s} identity readback {got[0]:#x}/{got[1]:#x}")
++        msi = {}
++        for s in self.MSI_STREAMS:
++            m.w32(base + DART.TCR + 4 * s, DART.TCR_BYPASS_DART | DART.TCR_BYPASS_DAPF)
++            m.w32(base + DART.ENABLE_STREAMS + 4 * (s >> 5), 1 << (s & 31))
++            self._flush(base, s)
++            msi[str(s)] = hex(m.r32(base + DART.TCR + 4 * s))
++            require(int(msi[str(s)], 16) & DART.TCR_BYPASS_DART,
++                    f"{P.dart.path}: MSI stream {s} not in bypass ({msi[str(s)]})")
++        exc = {}
++        for w in range(8):
++            v = m.r32(base + 0x4000 + 4 * w)
++            if v:
++                exc[w] = hex(v)
++                m.w32(base + 0x4000 + 4 * w, v)
++        info.update(mode="identity-u4", ttbr=hex(u4_ttbr), tcr=hex(u4_tcr), msi_streams=msi,
++                    exceptions_cleared=exc)
++        return DART_IDENTITY, info
++
+     def _rid2sid(self, P, slots):
+         m, out = self.mmio, []
+         for idx, sid, requester in slots:
+@@ -551,6 +601,12 @@
+             cmd = m.r16(addr + 4)
+             out.append({"bdf": f"{sec:02x}:00.{fn}", "id": hex(vid), "cmd": hex(cmd),
+                         "bus_master": bool(cmd & 4)})
++            if vid != 0xFFFFFFFF:
++                # Identity registers for the Glass NIC driver (tg3: MISC_HOST_CTRL 0x68, product
++                # id at 0xBC / GEN2 0xF4 / GEN15 0xFC). Config reads only, before Windows.
++                regs = {o: m.r32(addr + o) for o in (0x08, 0x2C, 0x68, 0xBC, 0xF4, 0xFC)}
++                self.log(f"T8132 PCIe: {sec:02x}:00.{fn} cfg " +
++                         " ".join(f"{o:#04x}={v:#010x}" for o, v in regs.items()))
+             require(want is None or vid == want,
+                     f"{sec:02x}:00.{fn} is {vid:#010x}, expected {want:#010x}")
+             require(not cmd & 4, f"{sec:02x}:00.{fn} is already bus-mastering ({cmd:#x})")
+@@ -831,9 +887,13 @@
+         return None
+     s = get_session(hv)
+     s.controller_up()
++    # DualBootM4: DBM_PCIE_DART=identity-u4 puts port 2's client SID on the USB4 tunnel's
++    # identity table and its MSI streams (16/18) in bypass (see _dart_identity_u4).
++    import os
++    dart = os.environ.get("DBM_PCIE_DART", "default")
+     for port in ports:
+         if port not in s.ports:
+-            s.bring_up_port(port)
++            s.bring_up_port(port, dart=dart if port == 2 else "default")
+     return s.publish()
+ 
+ # --------------------------------------------------------------------------- experiments
+@@ -1056,7 +1116,7 @@
+     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+     ap.add_argument("--experiment", choices=("b1", "b2"), required=True)
+     ap.add_argument("--port", type=int, choices=tp.BRIDGE_PORTS)
+-    ap.add_argument("--dart", default="default", choices=("default", "auto", "bypass", "sid16",
++    ap.add_argument("--dart", default="default", choices=("default", "auto", "bypass", "sid16", "identity-u4",
+                                                           "leave"))
+     ap.add_argument("--h5", action="store_true", help="BAR0 posted-write test (port 2)")
+     ap.add_argument("--bar-sizes", action="store_true")

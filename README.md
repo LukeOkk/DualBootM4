@@ -21,9 +21,10 @@ Para usar los perfiles y guiones hay que volver a poner los valores reales del e
 | HDMI | ✅ Hasta 3840x2160@60 y 2560x1440@120 (sin aceleración: BasicDisplay) |
 | Teclado y ratón USB | ✅ Drivers de Microsoft cargados |
 | Bugcheck 0x7B (el disco no daba interrupciones) | ✅ Corregido: el DART de PCIe-C deja pasar las corrientes 253/255 de los MSI |
-| Bugcheck 0x109 (PatchGuard) | 🧪 Corregido en `aura-m7-kpp.bin`, en prueba de larga duración |
+| Bugcheck 0x109 (PatchGuard) | ✅ Corregido en `aura-m7-kpp.bin` (más de 1 h sin bugcheck) |
 | Tabla DART compartida de Mu (como en los otros Macs) | 🧪 Mu m7d: funciona, pero falta reprobarla con el arreglo de PatchGuard |
-| Red, audio, GPU internos | ❌ Pendiente: el PCIe interno no se publica aún, y faltan drivers |
+| Ethernet interna (BCM57762, 1 Gb/s) | ✅ Funciona con `perfil-m7e.json`: DHCP, 1000 Mb/s full dúplex, MSI. Driver Glass con el parche `glass/0004-*` (el chip es ASIC 0x57766) |
+| Wi-Fi/BT (BCM4388 C2), audio, GPU internos | ❌ Pendiente: Wi-Fi necesita el puerto 0 del PCIe interno; el BT, la calibración de fábrica de macOS |
 | Arranque sin el portátil | ❌ Pendiente: Stage 2 compilado pero no instalado |
 
 ## Estructura
@@ -31,7 +32,8 @@ Para usar los perfiles y guiones hay que volver a poner los valores reales del e
 | Ruta | Contenido |
 |---|---|
 | `aura/aura-j773g.patch` | Todos los cambios a aura contra `aurora-silicon/aura` @ `0eee4ebf6`, incluidos los archivos nuevos `src/j773g_usb4.c` y `src/j773g_usb4.h`. Se aplica con `patch -p1`. |
-| `aura/000N-*.patch` | Los mismos cambios por pasos: HDMI, MSI del túnel USB4 y PatchGuard. |
+| `aura/000N-*.patch` | Los mismos cambios por pasos: HDMI, MSI del túnel USB4 y PatchGuard. `0004-proxyclient-ethernet-m7e.patch`: proxyclient del runner → el de la Ethernet (ganchos de stage 2 atendidos en modo Windows, DART `identity-u4`, registro de la identidad del endpoint). |
+| `glass/0004-glass-bcm57762-asic-57766.patch` | Driver Glass `AuroraBcm5776xNet` contra Glass `fec0f5e8`: acepta el ASIC 0x57766 del BCM57762 real (como tg3 de Linux), `JMB_2K_MMRR` en RDMA y MAC de ACPI (la de Apple) antes que la del chip. |
 | `mu/mu-j773g.patch` | Cambios a Mu contra `aurora-silicon/mu` @ `ef3748b5`: driver `J773gUsb4NvmeDxe`, reserva exacta de las tablas DART y, desde m7d, la tabla identidad compartida. |
 | `scripts/usb4/` | Guiones del portátil: encendido del túnel, MSI, diagnóstico y lanzador `usb4_m6.sh`. También los perfiles `perfil-m7*.json`, el vigilante `windows-siempre.sh` y la carpeta compartida `servidor-windows.py`. |
 | `scripts/hdmi/` | Guiones de la puesta en marcha del HDMI. |
@@ -48,6 +50,7 @@ Cada estado probado tiene una etiqueta:
 |---|---|---|---|
 | `m7-estable-2026-12-15` | `aura-m7-c.bin` | m7b (`perfil-m7c.json`) | Escritorio OK; PatchGuard puede reiniciar a los 4–60 min |
 | `kpp-prueba-2026-12-15` | `aura-m7-kpp.bin` | m7b (`perfil-m7c.json`) | Arreglo de PatchGuard. Mu m7d disponible, pero aún no usar |
+| `ethernet-2026-12-15` | `aura-m7-kpp.bin` | m7b (`perfil-m7e.json`) | Ethernet interna. Lanzar con `DBM_PCIE_DART=identity-u4` y `PC_OVERRIDE` apuntando a un proxyclient con `0004-proxyclient-ethernet-m7e.patch` (ver `scripts/usb4/windows-siempre.env.ejemplo`) |
 
 Para volver a una versión: `git checkout <etiqueta>`, y después lanzar con el portador y el perfil de esa versión:
 

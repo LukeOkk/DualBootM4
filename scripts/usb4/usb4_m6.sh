@@ -8,7 +8,7 @@
 set -u
 PERFIL=$(readlink -f "$1"); BOOT_MAX=${2:-1500}
 I=/home/deck/dualbootm4-runner/iterations/20261215-r3-windows-04; LOC=/home/deck/dualbootm4-runner/local/20261215-r3-windows-04
-PC=$I/proxyclient-bundle/proxyclient; TOOLS=$I/dbm-tools-bundle/dbm-tools; DBM=$TOOLS/dbm_proxy.py
+PC=${PC_OVERRIDE:-$I/proxyclient-bundle/proxyclient}; TOOLS=$I/dbm-tools-bundle/dbm-tools; DBM=$TOOLS/dbm_proxy.py
 PY=/home/deck/dualbootm4-kit/.venv/bin/python; U=/home/deck/dualbootm4-tareas/t06/usb4; P=/home/deck/dualbootm4-tareas/paso-proxy.sh
 TUNEL=${TUNEL:-py}; TABLAS=0x10210000000
 if [ "$TUNEL" = c ]; then CARRIER=${CARRIER:-/home/deck/dualbootm4-tareas/codex/usb4-m5/aura-proxy.bin}; else CARRIER=${CARRIER:-$LOC/aura-hdmi-bgra.bin}; fi

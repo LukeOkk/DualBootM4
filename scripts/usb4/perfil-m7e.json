@@ -1,0 +1,48 @@
+{
+ "schema": "aura.windows.boot.v1",
+ "name": "20261215-usb4-m7e-corsair-mas-ethernet",
+ "target": {
+  "chip_id": "0x8132",
+  "model": "Mac16,10"
+ },
+ "mu": {
+  "path": "/home/deck/dualbootm4-tareas/t06/usb4/mu-m6/MACMINI2024_EFI-m7b.fd",
+  "sha256": "47388d2de6c8b1d4c5470a3ea3391e3ec1496236fa0e120a0070d23f3f75439e",
+  "entry_offset": "0x0"
+ },
+ "append": [],
+ "framebuffer": "native",
+ "usb": "j773g-v1",
+ "serial": "cdc",
+ "bootlog": {
+  "esp_partition_uuid": "<UUID-J773GESP>"
+ },
+ "reserved_memory": [
+  {
+   "name": "mu-boot-handoff",
+   "base": "0x10220000000",
+   "size": "0x404000"
+  },
+  {
+   "name": "mu-uefi-workspace",
+   "from_ram_top": "0x8000000",
+   "size": "0x8000000"
+  },
+  {
+   "name": "usb4-dart-identity",
+   "base": "0x10210000000",
+   "size": "0x1000000"
+  }
+ ],
+ "typec": "usb2:drd3",
+ "winboot": [
+  "windows-esp=<UUID-ESP-CORSAIR>",
+  "windows-esp-wait-ms=30000",
+  "internal-ssd=hidden",
+  "usb-rear=typec",
+  "hub-flash-oe=high",
+  "hub-wait-ms=5000",
+  "usb3-front=report"
+ ],
+ "pcie": "j773g-v1"
+}
