@@ -1,0 +1,126 @@
+--- src.orig.c	2026-12-21 12:39:50.825657236 -0300
++++ src.c	2026-12-21 13:01:02.999078253 -0300
+@@ -266,6 +266,10 @@
+     uint32_t LayerColorspace;
+     uint32_t LayerEotf;
+     uint32_t UseSetSurface;
++    /* DualBootM4 (J773G): colour selection asked for over SET_COLOR_CFG. */
++    uint32_t ColorOverride;      /* explicit colour index, valid when ColorOverrideSet */
++    BOOLEAN  ColorOverrideSet;
++    BOOLEAN  HdrWanted;          /* prefer a 10-bit HDR colour mode for the timing */
+ 
+     /* Double-buffered linear BGRA scanout in the board's dispext DART, SID 0 */
+     DISPEXT_DMA_BUF Fb[DISPEXT_FB_COUNT];
+@@ -1902,6 +1906,24 @@
+         int c;
+         asi_dcp_link_init(&Link, Ctx->Phy.rate, Ctx->Phy.active_lanes);
+         asi_dcp_color_pref_e1(&Pref);
++        /* An explicit index wins when the catalogue says it fits this timing and link. */
++        if (Ctx->ColorOverrideSet && Ctx->ColorOverride < Ctx->ColorModeCount &&
++            (asi_dcp_cat_check(&Ctx->Catalog, TimingIdx, Ctx->ColorOverride, &Link, &Ctx->PconSink) &
++             ~(uint32_t)ASI_DCP_FIT_VIRTUAL) == 0u) {
++            return Ctx->ColorOverride;
++        }
++        if (Ctx->HdrWanted) {
++            struct asi_dcp_color_pref Hdr = Pref;
++            Hdr.bpc = 10;
++            Hdr.eotf = ASI_DCP_CAT_EOTF_HDR_GAMMA;
++            Hdr.gamut = ASI_DCP_CAT_GAMUT_BT2020;
++            c = asi_dcp_cat_pick_color(&Ctx->Catalog, TimingIdx, &Hdr, &Link, &Ctx->PconSink);
++            if (c >= 0 && (uint32_t)c < Ctx->ColorModeCount &&
++                Ctx->Catalog.colors[c].eotf == ASI_DCP_CAT_EOTF_HDR_GAMMA) {
++                return (uint32_t)c;
++            }
++            /* no HDR colour mode fits this timing on this link: fall back to SDR */
++        }
+         c = asi_dcp_cat_pick_color(&Ctx->Catalog, TimingIdx, &Pref, &Link, &Ctx->PconSink);
+         if (c >= 0 && (uint32_t)c < Ctx->ColorModeCount) {
+             return (uint32_t)c;
+@@ -2023,7 +2045,14 @@
+     if (!NT_SUCCESS(Status))
+         return Status;
+     Back = First ? 0u : (Ctx->FrontFb + 1u) % DISPEXT_FB_COUNT;
+-    RtlZeroMemory(Ctx->Fb[Back].CpuVa, Ctx->Fb[Back].Size);
++    if (!First && Idx == Ctx->ActiveTimingIdx && Back != Ctx->FrontFb &&
++        Ctx->Fb[Ctx->FrontFb].Mapped && Ctx->Fb[Ctx->FrontFb].Size == Ctx->Fb[Back].Size) {
++        /* Same timing, new colour mode: keep the picture instead of showing black
++         * until the next present. */
++        RtlCopyMemory(Ctx->Fb[Back].CpuVa, Ctx->Fb[Ctx->FrontFb].CpuVa, Ctx->Fb[Back].Size);
++    } else {
++        RtlZeroMemory(Ctx->Fb[Back].CpuVa, Ctx->Fb[Back].Size);
++    }
+     KeMemoryBarrier();
+     if (First) {
+         DISPEXT_SCANOUT *B = &Ctx->Boot;
+@@ -3605,7 +3634,70 @@
+ 
+     case IOCTL_APPLE_DISPEXT_SET_COLOR_CFG: {
+         if (Ctx->Board == DISPEXT_BOARD_J773G) {
+-            Status = STATUS_NOT_SUPPORTED;
++            /* DualBootM4: on J773G the colour mode goes through the same commit as a
++             * mode set (catalogue check, pinned old mapping, restore on failure).
++             * ColorIdx: 0xFFFFFFFE = pick HDR, 0xFFFFFFFD = pick SDR, 0xFFFFFFFF = keep,
++             * anything else = that index if it fits the active timing. */
++            APPLE_DISPEXT_COLOR_CFG *JCfg = NULL;
++            APPLE_DISPEXT_SET_MODE_REQ JReq;
++            uint32_t OldOverride = Ctx->ColorOverride, OldFmt = Ctx->LayerFmt;
++            uint32_t OldCs = Ctx->LayerColorspace, OldEotf = Ctx->LayerEotf;
++            uint32_t OldColor = Ctx->ActiveColorIdx;
++            BOOLEAN OldSet = Ctx->ColorOverrideSet, OldHdr = Ctx->HdrWanted;
++            if (InputBufferLength < sizeof(APPLE_DISPEXT_COLOR_CFG)) {
++                Status = STATUS_BUFFER_TOO_SMALL;
++                break;
++            }
++            Status = WdfRequestRetrieveInputBuffer(Request, sizeof(APPLE_DISPEXT_COLOR_CFG), (PVOID *)&JCfg, NULL);
++            if (!NT_SUCCESS(Status)) break;
++            if (Ctx->Status.State != APPLE_DISPEXT_STATE_STREAMING || !Ctx->Owner ||
++                Ctx->ActiveTimingIdx >= Ctx->TimingModeCount ||
++                Ctx->ActiveTimingIdx >= Ctx->Status.TimingModeCount || !DispExtConnected(Ctx)) {
++                Status = STATUS_DEVICE_NOT_READY;
++                break;
++            }
++            if (JCfg->ColorIdx == 0xFFFFFFFEu) {
++                Ctx->HdrWanted = TRUE; Ctx->ColorOverrideSet = FALSE;
++            } else if (JCfg->ColorIdx == 0xFFFFFFFDu) {
++                Ctx->HdrWanted = FALSE; Ctx->ColorOverrideSet = FALSE;
++            } else if (JCfg->ColorIdx != 0xFFFFFFFFu) {
++                if (JCfg->ColorIdx >= Ctx->ColorModeCount) {
++                    Status = STATUS_INVALID_PARAMETER;
++                    break;
++                }
++                Ctx->ColorOverride = JCfg->ColorIdx; Ctx->ColorOverrideSet = TRUE;
++            }
++            /* 1) colour mode first, with the layer description that is known to work:
++             *    DispExtCommit pins and restores the old scanout with these values. */
++            JReq.Width = Ctx->Status.ActiveWidth;
++            JReq.Height = Ctx->Status.ActiveHeight;
++            JReq.RefreshQ16 = DispExtRefresh(&Ctx->Status.Modes[Ctx->ActiveTimingIdx]);
++            JReq.Generation = Ctx->Status.Generation;
++            JReq.TimingIndex = Ctx->ActiveTimingIdx;
++            Status = DispExtCommit(Ctx, Ctx->Owner, &JReq);
++            if (!NT_SUCCESS(Status)) {
++                Ctx->ColorOverride = OldOverride; Ctx->ColorOverrideSet = OldSet; Ctx->HdrWanted = OldHdr;
++                break;
++            }
++            /* 2) then the layer description, as one re-latch of the front buffer. A
++             *    description the DCP refuses is undone and reported; it never reaches
++             *    the restore path. */
++            {
++                uint32_t NewFmt = JCfg->LayerFmt != 0u ? JCfg->LayerFmt : Ctx->LayerFmt;
++                uint32_t NewCs = JCfg->LayerColorspace != 0xFFFFFFFFu ? JCfg->LayerColorspace : Ctx->LayerColorspace;
++                uint32_t NewEotf = JCfg->LayerEotf != 0u ? JCfg->LayerEotf : Ctx->LayerEotf;
++                if (JCfg->LayerColorspace != 0xFFFFFFFFu && !NewFmt) NewFmt = ASI_DCP_FMT_BGRA;
++                if (NewFmt != OldFmt || NewCs != OldCs || NewEotf != OldEotf) {
++                    Ctx->LayerFmt = NewFmt; Ctx->LayerColorspace = NewCs; Ctx->LayerEotf = NewEotf;
++                    Status = DispExtSwapBuffer(Ctx, Ctx->FrontFb);
++                    if (!NT_SUCCESS(Status)) {
++                        Ctx->LayerFmt = OldFmt; Ctx->LayerColorspace = OldCs; Ctx->LayerEotf = OldEotf;
++                        (VOID)DispExtSwapBuffer(Ctx, Ctx->FrontFb);
++                        Status = STATUS_NOT_SUPPORTED;
++                    }
++                }
++            }
++            UNREFERENCED_PARAMETER(OldColor);
+             break;
+         }
+         APPLE_DISPEXT_COLOR_CFG *Cfg = NULL;

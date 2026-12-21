@@ -13,7 +13,8 @@ cp $G/kmd-g16r-0212-a-0225.diff $R/gpu/kmd/
 cp $G/mesa-umd-limpio-0220.diff $G/mesa-umd-limpio-0220-INFORME.md $R/gpu/umd/
 tar -C "$(dirname "$K")" --exclude='graphify-out' --exclude='*.obj' --exclude='*.sys' --exclude='*.pdb' -cJf $R/fuentes/AppleAgxWddm-g16r-0.2.2.5.tar.xz "$(basename "$K")"
 # ---- HDMI ----
-cp $G/idd-hw-render-b-display.diff $G/AppleDisplayExtIdd-hw-render.c $R/hdmi/
+rm -f $R/hdmi/idd-hw-render-b-display.diff $R/hdmi/AppleDisplayExtIdd-hw-render.c
+cp $G/idd-hdr-hw-render-0127-4.diff $G/AppleDisplayExtIdd-0127-4.c $G/dcpext-color-j773g-0126-5.diff $G/AppleDisplayExt-0126-5.c $R/hdmi/
 diff -u $H/proxy-adopt/aura/hv/__init__.py.antes-1080p $H/proxy-adopt/aura/hv/__init__.py > $R/hdmi/lanzador-hdmi-1080p.diff || true
 cp $T/t06/hdmi-arranque.sh $T/t06/hdmi-auto.sh $R/hdmi/
 # ---- scripts ----
