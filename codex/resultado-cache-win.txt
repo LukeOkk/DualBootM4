@@ -1,0 +1,20 @@
+Implementación terminada. El árbol original de Mesa quedó intacto.
+
+- [parches/cache-win.patch](./parches/cache-win.patch) — parche unificado aplicable con `git apply`.
+- [INFORME.md](./INFORME.md) — cambios, activación, riesgos y procedimiento de prueba.
+
+La caché incluye escritura atómica, bloqueo entre procesos, separación de claves ARM64/x64, validación CRC y desalojo por tamaño. Funciona sin zlib ni zstd.
+
+**Validaciones satisfactorias**
+
+- `git apply --check` contra el árbol original.
+- Compilación cruzada de `libmesa_util.a` y enlace de la prueba Win32 para ARM64 y x86_64.
+- Compilación de la rama POSIX y 16 pruebas del límite de tamaño.
+
+**Activación**
+
+```sh
+-Dshader-cache=enabled -Dshader-cache-default=true -Dzlib=disabled -Dzstd=disabled
+```
+
+Queda pendiente ejecutar las pruebas en Windows y medir el segundo arranque de CS2. Wine quedó bloqueado por el aislamiento y el sistema rechazó la solicitud de ejecución externa. No se enlazaron los drivers completos ni se atribuye todavía una mejora de rendimiento.

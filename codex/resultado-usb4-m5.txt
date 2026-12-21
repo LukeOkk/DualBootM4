@@ -1,0 +1,15 @@
+1. **M5 implementado en C y verificado en Linux**, pendiente de validación física en el Mac.
+2. [0001-aura-j773g-usb4-tunnel.patch](./0001-aura-j773g-usb4-tunnel.patch) contiene el servicio, las integraciones y las pruebas.
+3. [INFORME.md](./INFORME.md) incluye el mapa script→C, riesgos, resultados literales y orden de prueba.
+4. `git apply --check` pasó y los 16 archivos aplicados coinciden con los compilados.
+5. Las diez etapas tienen plazos, comprobaciones PMGR y códigos de error.
+6. ACE3 utiliza una lista blanca de lectura, sin órdenes 4CC ni escrituras persistentes.
+7. El túnel conserva el reentrenamiento y ejecuta caja→rutas→PE→LTSSM sin pausas.
+8. El NVMe utiliza identidad DART, TCR `0x9`, SID 1 y comprobación de GPT de solo lectura.
+9. La entrega U4NV implementa los 48 bytes, flags `7`, CRC correcto y `CC.EN=0`.
+10. El proxy incorpora `p.hv_windows_j773g_usb4()` y standalone admite `usb4=rear1`.
+11. **85 pruebas pasaron y 2 se omitieron** por requerir hardware o macOS.
+12. El [objeto AArch64](./j773g_usb4.o) compiló sin avisos. [Proxy](./aura-proxy.bin) y [Stage 2](./aura-stage2.bin) enlazaron con avisos preexistentes.
+13. **Limitación importante:** proteger las tablas con Mu actual deja hasta 7,73 GiB al invitado de 16 GiB.
+14. La identidad permite DMA sobre toda la DRAM. Usar únicamente la caja de confianza y probar primero por proxy.
+15. M7 queda documentado y pendiente. Sin red, acceso al Mac, sudo, commits ni modificaciones del árbol original.

@@ -1,0 +1,3 @@
+"boot: " + (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString("dd HH:mm:ss") + "  ahora: " + (Get-Date).ToString("dd HH:mm:ss")
+Get-ChildItem C:\Windows\Minidump -EA 0 | Sort-Object LastWriteTime | Select-Object -Last 2 | % { $_.Name + " " + $_.LastWriteTime.ToString("dd HH:mm:ss") }
+Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001,41,6008; StartTime=(Get-Date).AddMinutes(-40)} -EA 0 | Select-Object -First 3 | % { $_.TimeCreated.ToString("HH:mm:ss") + " " + $_.Id + " " + (($_.Message -replace "\s+", " ").Substring(0, [Math]::Min(260, ($_.Message -replace "\s+", " ").Length))) }

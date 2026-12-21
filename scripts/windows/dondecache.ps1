@@ -1,0 +1,3 @@
+$sc = "C:\Program Files (x86)\Steam\steamapps\shadercache\730"
+if (Test-Path $sc) { Get-ChildItem $sc -Directory | % { $m = Get-ChildItem $_.FullName -Recurse -File -EA 0 | Measure-Object Length -Sum; $_.Name + ": " + $m.Count + " archivos " + [int]($m.Sum/1KB) + " KB, ultimo " + (Get-ChildItem $_.FullName -Recurse -File -EA 0 | Sort-Object LastWriteTime | Select-Object -Last 1).LastWriteTime } }
+Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -EA 0 | ? { $_.Message -match 'cs2' } | Select-Object -First 3 | % { $_.TimeCreated.ToString("HH:mm:ss") + " " + $_.Id + " " + ($_.Message -split "`n" | Select-Object -First 8) -join " | " }

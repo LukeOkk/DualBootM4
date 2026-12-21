@@ -1,0 +1,1 @@
+Get-WinEvent -FilterHashtable @{LogName="Application"; Id=1000,1001,1005; StartTime=(Get-Date).AddMinutes(-20)} -MaxEvents 4 -EA 0 | % { $_.TimeCreated.ToString("HH:mm:ss") + " " + $_.Id + " " + (($_.Message -replace "\s+"," ").Substring(0,[Math]::Min(330,($_.Message -replace "\s+"," ").Length))) }

@@ -1,0 +1,32 @@
+Encargo gpu-04. Responde en español. Trabaja SOLO dentro de tu carpeta (codex/gpu-04). Sin red, sin hardware. Solo lectura del código; si escribes pruebas o un arnés, déjalos en gpu-04/pruebas/.
+
+Contexto: es la continuación de tu informe gpu-03 (gpu-04/INFORME-gpu-03.md; léelo primero). Copias iguales a las de gpu-03 en gpu-04/glass y gpu-04/mu.
+
+Hecho en el Mac real el 16-dic, siguiendo tu sección 5:
+- Sesión 1: StopAfter 3, Flags 0. El hipervisor dejó el GFX encendido (KEEP). ÉXITO: PS/TVM sin escribir y text_match=1.
+- Sesión 2: StopAfter 6, Flags 0, tras un reinicio completo. ÉXITO:
+  - identidad 0x0a021100/0x0011010a, máscara 0x3ff, 10 núcleos, pstate 0, ASC 0;
+  - UAT_ADMIT limpio; GRAPH en ~7,9 ms;
+  - stage_us = 2, 131506, 131508, 131511, 131801, 139654.
+  - Salidas brutas (hex de Outcome/Trace) en gpu-04/gpu-sesion1-armar.txt y gpu-sesion2-armar.txt. Decodificador: gpu-04/gpu-decodificar.py.
+- La pantalla HDMI siguió en BasicDisplay a 2560x1440 en ambas sesiones (DisableAutoAcpiPostDeivce=1).
+- Antes de Windows, el hipervisor comprobó con lecturas de DRAM que las cuatro zonas de admit_cold están limpias.
+- El .sys del almacén (oem3, 0.1.900.0, sha256 12baeed8…) no es bit a bit igual a una compilación de estas fuentes (otro compilador). Las cadenas de registro coinciden.
+
+Lo siguiente sería la etapa 7 BOOTSTRAP y la 8 RUN (arranca el ASC de la GPU). Antes de proponérselo al usuario necesito:
+1. Etapa 7 con StopAfter 7: qué escribe exactamente (dirección o desplazamiento, valor, orden) en handoff, TTBAT, raíz y L2. ¿Qué queda "retenido" al terminar (retained=1)? ¿Se puede deshacer sin reiniciar? ¿Qué pasa con esas zonas si Windows reinicia (SYSTEM_RESET) o si el hipervisor corta (WDT)? ¿El siguiente arranque las ve sucias? ¿Queda iBoot/m1n1 en un estado que impida arrancar? Ojo: el proxy relee esas zonas al arrancar (admit_cold) y si están sucias no deja seguir.
+2. Etapa 8 RUN: qué ocurre en hardware al escribir CPU_CONTROL|0x10 en 0x302600044. ¿Qué memoria puede tocar el firmware según las tablas que construye GRAPH (lista de mapeos y destinos MMIO)? ¿Alguno de esos destinos afecta a DCP/pantalla, a los DART, a PMGR o a la memoria de Windows/el hipervisor?
+3. Recuperación si 8 falla o el firmware se cuelga:
+   - ¿El KMD para el ASC? ¿Flags & 4 (borrar RUN al final) es seguro?
+   - ¿Puede el hipervisor apagar el GFX con PS=0x0F0020F0 y TVM=0 con el ASC en marcha, o hay que parar antes el ASC?
+   - ¿Hay riesgo de bloquear el bus (lecturas que no vuelven) o de DMA sobre memoria del invitado?
+4. Qué conviene que observe el hipervisor durante 7–8 (registros a leer en la pausa, faltas de DART/SMMU, mensajes del buzón ASC, crash buffer) y qué cambios mínimos en el lado Windows harían falta para tener diagnóstico sin perder la imagen.
+5. Plan concreto y por pasos para las sesiones 3 (StopAfter 7) y 4 (StopAfter 8 o mayor):
+   - valores de registro y flags (HOLD_POWER=2, STOP=4…);
+   - criterios de éxito y de aborto;
+   - qué mirar en la Trace (campos uat, ppl, rtkit, endpoints).
+   - Riesgos ordenados de mayor a menor y cuáles son irreversibles (si los hay).
+6. Si es viable, amplía el arnés de host (gpu-03/pruebas) para simular 7 y 8 con un firmware falso y pega la salida.
+No inventes valores del T8132: usa los del código o los medidos y marca lo que falte.
+
+Entrega: INFORME-gpu-04.md con respuestas 1–6 y citas fichero:línea; pruebas en gpu-04/pruebas/. Resumen final de 25 líneas como respuesta.

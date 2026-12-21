@@ -1,0 +1,14 @@
+Encargo typec-02 (continuación de typec-01). Responde en español. Sin red. Trabaja solo dentro de este directorio.
+
+Contexto: en typec-01 escribiste hpm3.patch (copia aquí, junto a INFORME-typec-01.md y hallazgos-usbw.txt) sobre un árbol que NO tenía USBw. El árbol real que corre hoy en el Mac (portador aura-m7-kpp-usb2-0016, = 0012 + relink del uartproxy) está en ./aura. Su src/usb_typec.c y src/tps6598x.c YA contienen el envío de arranque de USBw (tps6598x_usbw(), usb_typec_plan()). El parche falla al aplicar en src/usb_typec.c (hunk @@ -21).
+
+Qué hacer:
+1. Rebasar hpm3.patch sobre ./aura → propuesta/hpm3-0016.patch. Conservar UN SOLO envío de arranque (el existente de 0016); no reconstruirlo. El sondeo EL2 debe conocer el resultado de ese envío (p. ej. un estado exportado desde usb_typec.c) para no repetirlo en un puerto que arrancó con datos.
+2. Modo por defecto del parche: compilación opcional J773G_HPM3=1 (observar) y =2 (actuar), como en typec-01. Sin J773G_HPM3 el binario debe ser idéntico en comportamiento a 0016.
+3. Compilar los tres casos (sin macro, =1, =2) en una COPIA de ./aura dentro de este directorio:
+   PATH="/home/deck/dualbootm4-build/opt/llvm-23.1.7/bin:/home/deck/dualbootm4-build/opt/rust/bin:$PATH" TMPDIR=$PWD/tmp HOME=$PWD/tmp/home CARGO_NET_OFFLINE=true make -j4 USE_CLANG=1 WINDOWS=1 WINDOWS_BOARD=j773g all
+   (si cargo necesita CARGO_HOME escribible, copia /home/deck/dualbootm4-tareas/codex/usb4-m5/tmp/cargo a ./tmp/cargo y apúntalo ahí). Objetivo: 0 warnings. Deja los aura.bin resultantes como build-hpm3-0/aura.bin, build-hpm3-1/aura.bin, build-hpm3-2/aura.bin con sha256.
+4. Revisa qué necesita el lanzador del portátil para el ensayo (P_HV_WINDOWS_J773G_TYPEC, operación 0 = 8, excluir la página SPMI 0x388908000..0x38890c000 de la etapa 2 con P_HV_MAP(…,0,0x4000,0)). Busca en ./aura/proxyclient dónde haría falta y propón el cambio mínimo como propuesta/lanzador.diff, SIN aplicarlo. Si la exclusión de la página SPMI rompe a Mu/Windows o al túnel USB4 de hpm0 (el SSD de Windows), dilo claramente: es un riesgo que bloquea.
+5. Informe corto INFORME-typec-02.md: qué cambió respecto a typec-01, resultados de compilación, riesgos, y el procedimiento de prueba exacto (control modo 1 y luego modo 2, teclado en el puerto trasero 4).
+
+Reglas: no tocar FLxx, PTCx, PBMx, DBfg ni escrituras persistentes del ACE3. No cambiar hpm0 (SSD) ni hpm1 (proxy). Sin tokens ni datos personales. No ejecutar nada contra hardware.

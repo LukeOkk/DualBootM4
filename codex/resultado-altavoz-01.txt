@@ -1,0 +1,12 @@
+**Entrega 0013f preparada.** Implementé la fase 2 de AppleAopAudio 0.2.13.7 con el endpoint «Altavoz interno», protección térmica, limitador, vigilancia de fallos y exclusión mutua con `cout`. El altavoz queda apagado por defecto.
+
+- [Árbol propuesto](propuesta/arbol/)
+- [Parche 0013f.diff](propuesta/0013f.diff)
+- [Autoprueba PowerShell](propuesta/speaker-selftest.ps1)
+- [Informe de instalación, riesgos y reversión](INFORME-altavoz-01.md)
+
+**Verificación superada:** pruebas de host originales y nuevas, ASan y UBSan, simulación de fallos, coincidencia exacta de las 67 escrituras de C6 y reconstrucción del árbol mediante el parche.
+
+**Pendiente de validación real:** compilación con el WDK completo, firma, ejecución de PowerShell/WASAPI y prueba acústica en el Mac. El entorno permitió generar objetos ARM64 con cabeceras simuladas.
+
+Para la primera medición recomiendo DVC 80. El valor predeterminado solicitado es 60, y la ganancia analógica propuesta supera la utilizada en C6. El informe detalla esta diferencia y los supuestos térmicos.

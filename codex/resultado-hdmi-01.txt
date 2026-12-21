@@ -1,0 +1,14 @@
+**Camino elegido:** dcpext0 → dispext0 → DPTX_PHY → PS190 → HDMI, buscando 1080p mediante el servicio iBoot `0x23`.
+
+- [ANALISIS.md](ANALISIS.md) — arquitectura, secuencias, referencias archivo:línea, diferencias con T6050 y entrega del framebuffer a Mu.
+- [VALIDACION.md](VALIDACION.md) — escalones A–J, watchdog, órdenes y criterios de parada.
+- [j773g_pmgr.py](j773g_pmgr.py) — lectura y primera escritura controlada de PMGR.
+- [j773g_phy.py](j773g_phy.py) y [hdmi_j773g.py](hdmi_j773g.py) — lectura protegida del PHY y HPD.
+- [Parche C](0001-aura-j773g-hdmi-probe.patch) — esqueleto desactivado por defecto. Inspecciona el ADT. **Todavía no enciende la pantalla.**
+- [prueba_offline.py](prueba_offline.py) — 30 pruebas simuladas superadas.
+
+El parche pasa `git apply --check` y compila como objeto AArch64. Quedan pendientes el enlace completo y la validación física.
+
+**Recomiendo empezar por A y A+**, con watchdog confirmado. Después, B aislado. Incluso con PMGR activo, leer el PHY todavía podría bloquear el SoC.
+
+Trabajé sin red, acceso a dispositivos, modificaciones de fuentes ni commits.

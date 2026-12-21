@@ -66,3 +66,15 @@ MSI=0 TUNEL=c HDMI=1 HDMI_MODO=2560x1440@120 CARRIER=binarios/aura-m7-c.bin \
 
 Para el `.fd` de Mu: `xz -dk binarios/MACMINI2024_EFI-m7b.fd.xz`, y en el perfil apuntar `mu.path` a ese archivo
 y `mu.sha256` a su suma.
+
+## Etapa 5 — 21-dic-2026: GPU G16G, HDMI nativo y trabajo de drivers
+
+- `gpu/`: driver de GPU 0.2.2.5 (parches de kernel y de usuario) — ver `gpu/README.md`.
+- `hdmi/`: HDMI nativo permanente, lanzador y pantalla indirecta — ver `hdmi/README.md`.
+- `glass/ramas/`: cada rama de trabajo de Glass (audio, Bluetooth, Wi-Fi, DART, AIC, pantalla, sonda y render de GPU) como diff contra upstream `67e1a590`, más sus archivos nuevos.
+- `aura/aura-b-display-*`: cambios de aura para la adopción del DCP.
+- `fuentes/`: fuente completa del driver de GPU y de la etapa HDMI.
+- `scripts/windows/`, `scripts/t06/`, `scripts/usb4/`, `servicios/`: todo lo que se ejecuta en Windows y en el portátil.
+- `docs/REGISTRO-encargo.md`: registro completo del trabajo; `codex/`: encargos y resultados de Codex.
+
+Todo está saneado: sin usuario de Windows, huella de certificado, UUID de discos, direcciones IP/MAC ni número de serie. No hay firmware ni calibración de Apple, ni imágenes de Windows.

@@ -1,0 +1,549 @@
+diff -ruN kmdorig/drivers/AppleAgxWddm/core/agxw_g15_boot.c kmdclean/drivers/AppleAgxWddm/core/agxw_g15_boot.c
+--- kmdorig/drivers/AppleAgxWddm/core/agxw_g15_boot.c	2026-12-19 22:51:07.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/core/agxw_g15_boot.c	2026-12-21 09:04:12.943017849 -0300
+@@ -1603,8 +1603,9 @@
+              * are not prematurely killed by TimeoutMsg (0x70/0x71) while genuine hangs
+              * still trigger Phase 1 in-place recovery well inside 17.6 s 0x9d0/0x9dc
+              * and 30 s NEXT_RENDER_TIMEOUT_US. */
+-            put32u(g, 0x99cu, is_g15s ? 1500u : 40u);
+-            put32u(g, 0x9a0u, is_g15s ? 1000u : 10u);
++            /* 0.2.1.6: as upstream aurora-silicon/Glass 5982de2d - also on G15C. */
++            put32u(g, 0x99cu, 1500u);
++            put32u(g, 0x9a0u, 1000u);
+             /* Raise compute progress_check_interval_cl from 250 ms (500 ms 2-tick kill)
+              * to 1500 ms on G15C (3.0 s) and 3500 ms on G15S (7.0 s, 14-core GPU) so heavy
+              * outdoor Gen1 RT / multi-hundred-dispatch compute batches are not killed
+@@ -1819,8 +1820,14 @@
+             put32u(g, 0x090u, top100);
+             put32u(g, 0x09cu, top100);
+             s->pstate_cap = top100;
+-            put32u(g, 0x99cu, 40u);
+-            put32u(g, 0x9a0u, 10u);
++            /* 0.2.1.6 (upstream aurora-silicon/Glass 5982de2d, G15G/G16G): raise the 3D
++             * (DM1, 0x99c) and TA (DM0, 0x9a0) progress_check_interval from 40/10 ms
++             * (80/20 ms two-tick kill) to 1500/1000 ms.  With the old values the
++             * firmware killed any TA pass that showed no progress for 20 ms with a
++             * TimeoutMsg; on this M4 that is the CS2 hang: a draw whose TA stamp never
++             * arrives (journal: stage=DRAW_POLL ta_stamp=0), then TDR / 0x116. */
++            put32u(g, 0x99cu, 1500u);
++            put32u(g, 0x9a0u, 1000u);
+             put32u(g, 0x9a4u, 1500u);
+             put32u(g, 0x9bcu, 40u);
+             put32u(g, 0x9c0u, 2u);
+@@ -2857,7 +2864,93 @@
+      * clears the unfinished TA TPC (F17); until that exists, recovery ends in
+      * a lost adapter, nothing touched. */
+     if (s->g16r != NULL)
+-        return g16r_refuse(s->g16r, AGXW_G16R_CODE_RECOVER, AGXW_G17_BOOT_ERR_STATE);
++    {
++        /* 0.2.1.12: M4 firmware-initiated same-boot recovery (Linux g16/recovery.rs):
++         * FirmwareData phase 1 -> host 2 -> firmware 3 -> host 0, generation unchanged
++         * through phase 3.  This used to be refused outright, which made every firmware
++         * halt a lost adapter and, with no GPU power-off on this profile, a 0x116
++         * bugcheck (measured: phase 1 at the loss, CS2 -dx11).  The engine's own pump
++         * and drain replace the G15 mailbox; no G15 kill controls and no fault-bank
++         * selector are written.  Still missing from the reference: resolving the
++         * snapshot identities and clearing an unfinished TA TPC (F17) - the job layer
++         * fails every in-flight job of the halted generation instead. */
++        uint8_t *gfw = (uint8_t *)s->init[AGXW_G15_ID_FIRMWARE_DATA].buf.cpu;
++        uint64_t gstart = (b->ops.counter != NULL) ? b->ops.counter(b->ops.context) : 0u;
++        uint32_t gpolls = 0u;
++        int ganswered = 0;
++        uint64_t ggen = 0u;
++        for (;;)
++        {
++            (void)s->g16r->poll(s->g16r->context, b);
++            barrier(b);
++            uint32_t gphase = ld32(gfw, FWDATA_PHASE);
++            if (gphase == 1u && !ganswered)
++            {
++                ggen = ld64(gfw, FWDATA_GENERATION);
++                /* Fault bank/status/address while the firmware is halted. */
++                capture_gmmu_fault_banks(b, s);
++                if (on_phase1 != NULL)
++                    on_phase1(ctx);
++                barrier(b);
++                st32(gfw, FWDATA_PHASE, 2u);
++                barrier(b);
++                ganswered = 1;
++                continue;
++            }
++            if (gphase == 3u && ganswered)
++            {
++                if (ld64(gfw, FWDATA_GENERATION) != ggen)
++                {
++                    s->recoveries_failed++;
++                    return AGXW_G17_BOOT_ERR_PROTOCOL;
++                }
++                (void)s->g16r->poll(s->g16r->context, b);
++                barrier(b);
++                st32(gfw, FWDATA_PHASE, 0u);
++                barrier(b);
++                s->halted = 0u;
++                s->last_recovery_gen = ggen;
++                s->recoveries_succeeded++;
++                return AGXW_G17_BOOT_OK;
++            }
++            if ((gphase != 0u && !ganswered) || (gphase != 2u && ganswered))
++            {
++                s->recoveries_failed++;
++                return AGXW_G17_BOOT_ERR_PROTOCOL;
++            }
++            gpolls++;
++            {
++                int gexpired = 0, gidle50 = 0;
++                if (b->ops.counter != NULL && b->ticks_per_us != 0u)
++                {
++                    uint64_t now = b->ops.counter(b->ops.context);
++                    if (now > gstart && now - gstart >= UINT64_C(1000000) * (uint64_t)b->ticks_per_us)
++                        gexpired = 1;
++                    if (now > gstart && now - gstart >= UINT64_C(50000) * (uint64_t)b->ticks_per_us)
++                        gidle50 = 1;
++                }
++                else
++                {
++                    gexpired = gpolls >= 10000u;
++                    gidle50 = gpolls >= 500u;
++                }
++                /* Phantom trailing phase-0 notification on an idle GPU. */
++                if (gphase == 0u && !ganswered && !has_inflight && gidle50)
++                {
++                    s->halted = 0u;
++                    s->recoveries_succeeded++;
++                    return AGXW_G17_BOOT_OK;
++                }
++                if (gexpired)
++                {
++                    s->recoveries_failed++;
++                    return AGXW_G17_BOOT_ERR_TIMEOUT;
++                }
++            }
++            if (b->ops.sleep_us != NULL)
++                b->ops.sleep_us(b->ops.context, 100u);
++        }
++    }
+ 
+     uint8_t *fw = (uint8_t *)s->init[AGXW_G15_ID_FIRMWARE_DATA].buf.cpu;
+     uint64_t start = (b->ops.counter != NULL) ? b->ops.counter(b->ops.context) : 0u;
+diff -ruN kmdorig/drivers/AppleAgxWddm/core/agxw_g15_job.c kmdclean/drivers/AppleAgxWddm/core/agxw_g15_job.c
+--- kmdorig/drivers/AppleAgxWddm/core/agxw_g15_job.c	2026-12-19 21:17:41.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/core/agxw_g15_job.c	2026-12-21 09:04:12.943863912 -0300
+@@ -1379,6 +1379,7 @@
+     uint32_t num_pages = G15_PB_BLOCKS * G15_PB_PAGES_PER_BLOCK;
+     /* G16G (T8132) pb_manager is shifted +4 bytes from ID_A onward (g16/fw/buffer.rs). */
+     size_t sh = (work_abi == AGXW_G15_WORK_ABI_G16G) ? 4u : 0u;
++    const int g16g = (work_abi == AGXW_G15_WORK_ABI_G16G);
+ 
+     memset(pages_cpu, 0, G15_PB_PAGE_LIST_SIZE);
+     for (uint32_t i = 0; i < num_pages; i++)
+@@ -1413,15 +1414,22 @@
+     put32(rec, 0x2cu + sh, G15_PB_PAGE_LIST_SIZE);
+     put32(rec, 0x30u + sh, num_pages);
+     put32(rec, 0x34u + sh, G15_PB_K);
+-    put32(rec, 0x38u + sh, 0u);
++    /* 0.2.1.18 (M4): the G16G firmware does not ask the host to grow the parameter
++     * buffer (Linux g16/event.rs, g16/fw/buffer.rs pb_manager_image_for), so the record
++     * must describe exactly the pages that exist: blocks = the heap's blocks,
++     * last_page = pages - 1, max_pages = pages.  It used to say 8192 pages over a
++     * 3072-page (96 MiB) list with blocks = 0; past 96 MiB of geometry the firmware
++     * took unpopulated page entries and the TA never finished (CS2: STALL in
++     * DRAW_POLL with ta_stamp=0, then a firmware halt). */
++    put32(rec, 0x38u + sh, g16g ? G15_PB_BLOCKS : 0u);
+     put32(rec, 0x3cu + sh, 0u);
+     put64(rec, 0x40u + sh, gs->pb_blocks.va);
+     put64(rec, 0x48u + sh, rec_va + 0x100u);
+-    put32(rec, 0x50u + sh, G15_PB_MAX_PAGES - 1u);
++    put32(rec, 0x50u + sh, g16g ? num_pages - 1u : G15_PB_MAX_PAGES - 1u);
+     put32(rec, 0x54u + sh, (uint32_t)G15_PB_BLOCK_BYTES);
+     put64(rec, 0x60u + sh, rec_va + 0x200u);
+-    put32(rec, 0x78u + sh, G15_PB_MAX_PAGES);
+-    put32(rec, 0x7cu + sh, G15_PB_MAX_PAGES);
++    put32(rec, 0x78u + sh, g16g ? num_pages : G15_PB_MAX_PAGES);
++    put32(rec, 0x7cu + sh, g16g ? num_pages : G15_PB_MAX_PAGES);
+ }
+ 
+ static void encode_initbm(uint8_t *out, uint32_t ctx, uint32_t param_id, uint64_t pb_mgr_va,
+diff -ruN kmdorig/drivers/AppleAgxWddm/core/agxw_g16_boot.c kmdclean/drivers/AppleAgxWddm/core/agxw_g16_boot.c
+--- kmdorig/drivers/AppleAgxWddm/core/agxw_g16_boot.c	2026-12-19 19:52:20.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/core/agxw_g16_boot.c	2026-12-21 09:04:12.365132086 -0300
+@@ -466,10 +466,20 @@
+ #define FENDER_IDLE_OFF_DELAY 0x9bcu
+ #define SHORT_IDLE_MS 2u
+ #define LONG_IDLE_MS 40u
+-static const uint32_t globals_fixed[11][2] = {
+-    {0x78, 1}, {0xe28, 3}, {0x24, 3000}, {0x998, 40}, {0x99c, 10}, {0x9a0, 250},
++/* 0.2.1.17 (M4, measured with CS2 -dx11):
++ *  - 0x998 / 0x99c: 3D and TA progress_check_interval raised from 40 / 10 ms (two-tick
++ *    kill at 80 / 20 ms) to 1500 / 1000 ms, as upstream aurora-silicon/Glass 5982de2d
++ *    intends for G15G/G16G.  That commit only touched agxw_g15_boot.c, whose encoder
++ *    the G16 engine does not use, so the M4 still ran with 10 ms: firmware halts with
++ *    the engine busy and no fault bank latched.
++ *  - 0x7f8: fault_control, the word before do_init in the classic Globals layout
++ *    (0 = hard faults, 0xb = the macOS default).  It was never written, so an
++ *    unmapped shader READ (UL1C fault, e.g. va 0x7ff00000000 = NULL - 4 GiB) halted the
++ *    firmware, while the identity advertises SOFT_FAULTS and Mesa relies on it. */
++static const uint32_t globals_fixed[12][2] = {
++    {0x78, 1}, {0xe28, 3}, {0x24, 3000}, {0x998, 1500}, {0x99c, 1000}, {0x9a0, 250},
+     {CORE_IDLE_OFF_DELAY, SHORT_IDLE_MS}, {FENDER_IDLE_OFF_DELAY, LONG_IDLE_MS}, {0x9c0, 5},
+-    {0x9c8, 750}, {0x9cc, 800}};
++    {0x9c8, 750}, {0x9cc, 800}, {0x7f8, 0xb}};
+ #define POWER_TEMP_PTR 0x3b50u
+ static const uint32_t power_fixed_u32[6] = {4, 8, 0x10, 0x14, 0x2c, 0x30};
+ static const uint32_t power_ceiling_u32[24] = {
+@@ -572,7 +582,7 @@
+         put32(o[AGXW_G16_ID_ACTIVITY_FRAGMENT], 0xc30, 0xffffffffu))
+         return AGXW_G16_ERR_INITDATA;
+     /* GLOBALS (region C) */
+-    for (unsigned i = 0; i < 11u; i++)
++    for (unsigned i = 0; i < 12u; i++)
+         if (REMAP(globals, globals_fixed[i][0], 4, &at) || put32(o[AGXW_G16_ID_GLOBALS], at, globals_fixed[i][1]))
+             return AGXW_G16_ERR_INITDATA;
+     for (unsigned i = 0; i < 3u; i++)
+diff -ruN kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmContext.c kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmContext.c
+--- kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmContext.c	2026-12-19 12:43:37.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmContext.c	2026-12-21 11:02:36.447025997 -0300
+@@ -54,7 +54,8 @@
+         BOOLEAN kernel_shape =
+             Args != NULL &&
+             (Args->Flags.SystemContext || Args->Flags.GdiContext ||
+-             (Args->Flags.Value == 0u &&
++             ((Args->Flags.Value &
++               ~AGXW_CONTEXT_VIRTUAL_ADDRESSING_FLAG) == 0u &&
+               Args->pPrivateDriverData == NULL &&
+               Args->PrivateDriverDataSize == 0u));
+ 
+@@ -436,19 +437,20 @@
+                                pCreateContext);
+         return STATUS_SUCCESS;
+     }
+-    /* Dxgkrnl creates one NULL-private scheduling context on each ordinary
+-     * render device before any UMD exists (observed on system-process-owned
+-     * devices, and required on app-owned devices for the same lazily
+-     * created kernel bookkeeping -- see the UpdateGpuVA companion note
+-     * above). Applying a display topology creates the same lightweight
+-     * context on its dedicated GdiDevice. WDDM 2 can combine GdiContext with
+-     * VirtualAddressing; both bits describe the same kernel-owned lightweight
+-     * context and neither supplies the private ABI required by a user queue.
+-     * Admit the exact zero-flag ordinary shape or a GDI shape containing only
+-     * those two documented bits; user contexts still require the versioned
+-     * private ABI and VirtualAddressing-only flag below. */
++    /* Dxgkrnl creates NULL-private scheduling contexts on ordinary render
++     * devices without a UMD (observed on system-process-owned devices,
++     * app-owned bookkeeping, and indirect-display render companions).
++     * Applying a display topology creates the same lightweight context on
++     * its dedicated GdiDevice. WDDM 2 sets VirtualAddressing on these
++     * kernel-owned lightweight contexts just as it does on SystemContext
++     * and GdiContext, and none supplies the private ABI required by a user
++     * queue. Admit the exact ordinary zero/VirtualAddressing shape or a GDI
++     * shape containing only those two documented bits; user contexts still
++     * require the versioned private ABI and VirtualAddressing-only flag
++     * below. */
+     if (!device->SystemDevice &&
+-        (pCreateContext->Flags.Value == 0u ||
++        ((pCreateContext->Flags.Value &
++          ~AGXW_CONTEXT_VIRTUAL_ADDRESSING_FLAG) == 0u ||
+          (device->GdiDevice && pCreateContext->Flags.GdiContext &&
+           (pCreateContext->Flags.Value &
+            ~AGXW_CONTEXT_GDI_ALLOWED_FLAGS) == 0u)) &&
+diff -ruN kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmMemory.c kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmMemory.c
+--- kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmMemory.c	2026-12-21 09:03:38.520280619 -0300
++++ kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmMemory.c	2026-12-21 09:04:12.942202672 -0300
+@@ -7891,6 +7891,29 @@
+     refresh_hz = adapter->Display.ActiveRefreshHz;
+     AgxwMemoryUnlock(adapter);
+ 
++    /* 0.2.1.5: a render-only adapter (no VidPN sources, the monitor belongs to
++     * another adapter) never commits a mode, so ActiveRefreshHz stays 0 and the
++     * check below refused EVERY describable allocation.  dxgkrnl describes each
++     * cross-adapter surface right after creating it (DXGI hybrid present:
++     * D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER back buffers), so that refusal
++     * surfaced as pfnAllocateCb E_INVALIDARG and no D3D11 swapchain could be
++     * created on this GPU (CS2 -dx11: DXGI_ERROR_DEVICE_REMOVED).  The geometry
++     * is the allocation's own; the refresh rate is not used for a non-primary
++     * surface, so report the documented fallback. */
++    if (!AgxwIsUnifiedOwner(adapter)) {
++        pDescribeAllocation->Width = width;
++        pDescribeAllocation->Height = height;
++        pDescribeAllocation->Format = format;
++        pDescribeAllocation->MultisampleMethod.NumSamples = 1u;
++        pDescribeAllocation->MultisampleMethod.NumQualityLevels = 0u;
++        pDescribeAllocation->RefreshRate.Numerator =
++            ASI_DISP_J414S_FALLBACK_REFRESH_HZ;
++        pDescribeAllocation->RefreshRate.Denominator = 1u;
++        pDescribeAllocation->PrivateDriverFormatAttribute = 0u;
++        pDescribeAllocation->Rotation = D3DDDI_ROTATION_IDENTITY;
++        return STATUS_SUCCESS;
++    }
++
+     /* DxgkDdiDescribeAllocation documents SUCCESS/INVALID_PARAMETER only, so
+      * STATUS_GRAPHICS_INVALID_FREQUENCY was an illegal return. It also fired
+      * whenever ActiveRefreshHz was not exactly 60 or 120 -- including 0, its
+diff -ruN kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryInternal.h kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryInternal.h
+--- kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryInternal.h	2026-12-19 12:43:37.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryInternal.h	2026-12-21 11:02:36.447111347 -0300
+@@ -241,6 +241,7 @@
+     MEMORY_CACHING_TYPE PoolCacheType;
+     BOOLEAN PoolLeaseActive;
+     BOOLEAN G17PrimaryLease;
++    ULONG *G17PrimaryIndices;
+     AGXW_ALLOCATION_FALLBACK_RECORD Records[ANYSIZE_ARRAY];
+ } AGXW_ALLOCATION_FALLBACK_BLOCK,
+     *PAGXW_ALLOCATION_FALLBACK_BLOCK;
+@@ -287,7 +288,7 @@
+ #include "agxw_unified_refill_origin.h" /* and the origin counter's record */
+ #define AGXW_G17_PRIMARY_PAGES_J313 4096u  /* 64 MiB: lean for 8 GiB J313 (2560x1600) */
+ #define AGXW_G17_PRIMARY_PAGES_J813 8192u
+-#define AGXW_G17_PRIMARY_PAGES_J514S 16384u /* 256 MiB: fits DWM + fullscreen 3024x1964 games */
++#define AGXW_G17_PRIMARY_PAGES_J514S 24576u /* 384 MiB: fits DWM + dual-display + fullscreen 3024x1964 games */
+ #define AGXW_G17_PRIMARY_PAGES_J804 16384u /* 256 MiB: fits DWM + fullscreen 3024x1964 games */
+ #define AGXW_G17_PRIMARY_PAGES_J516C 24576u /* 384 MiB: fits DWM + fullscreen 3456x2234 games */
+ #define AGXW_G17_PRIMARY_PAGES_MAX AGXW_G17_PRIMARY_PAGES_J516C
+diff -ruN kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryPool.c kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryPool.c
+--- kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryPool.c	2026-12-19 12:43:37.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryPool.c	2026-12-21 11:02:36.447167075 -0300
+@@ -1548,33 +1548,65 @@
+ }
+ 
+ static NTSTATUS AgxwG17PrimaryPoolLease(PAGXW_ADAPTER Adapter, ULONG Pages,
+-    uint64_t *Physical, PVOID *Cpu, ULONG *First)
++    uint64_t *Physical, PVOID *Cpu, ULONG *First, ULONG **IndicesOut)
+ {
+     AGXW_G17_PRIMARY_POOL *pool;
+     ULONG first;
+     if (Adapter == NULL || !Adapter->G17PrimaryWriteContract ||
+-        Physical == NULL || Cpu == NULL || First == NULL || Pages == 0 ||
+-        Pages > AGXW_G17_PRIMARY_PAGES_MAX || KeGetCurrentIrql() != PASSIVE_LEVEL)
++        Physical == NULL || Cpu == NULL || First == NULL || IndicesOut == NULL ||
++        Pages == 0 || Pages > AGXW_G17_PRIMARY_PAGES_MAX ||
++        KeGetCurrentIrql() != PASSIVE_LEVEL)
+         return STATUS_INVALID_PARAMETER;
++    *IndicesOut = NULL;
+     AgxwMemoryLock(Adapter);
+     pool = Adapter->G17PrimaryPool;
+     if (pool == NULL || Adapter->Stopping) {
+         AgxwMemoryUnlock(Adapter); return STATUS_DEVICE_NOT_READY;
+     }
+-    if (Pages > pool->TotalPages) {
++    if (Pages > pool->TotalPages || pool->Leased > pool->TotalPages - Pages) {
+         AgxwMemoryUnlock(Adapter); return STATUS_INSUFFICIENT_RESOURCES;
+     }
+     first = RtlFindClearBitsAndSet(&pool->Used, Pages, 0);
+-    if (first == MAXULONG) {
+-        AgxwMemoryUnlock(Adapter); return STATUS_INSUFFICIENT_RESOURCES;
+-    }
+-    for (ULONG i = 0; i < Pages; i++) {
+-        Physical[i] = pool->Physical[first + i];
+-        Cpu[i] = pool->Cpu[first + i];
++    if (first != MAXULONG) {
++        for (ULONG i = 0; i < Pages; i++) {
++            Physical[i] = pool->Physical[first + i];
++            Cpu[i] = pool->Cpu[first + i];
++        }
++        pool->Leased += Pages;
++        *First = first;
++        AgxwMemoryUnlock(Adapter);
++    } else {
++        /* Contiguous bitmap run unavailable due to mixed-size primary
++         * fragmentation, but total free pages >= Pages. Gather non-contiguous
++         * pool pages; every page is already tracked independently in Physical
++         * and Cpu arrays. */
++        ULONG *indices = (ULONG *)ExAllocatePool2(POOL_FLAG_NON_PAGED,
++            (SIZE_T)Pages * sizeof(*indices), AGXW_ALLOCATION_SHADOW_POOL_TAG);
++        if (indices == NULL) {
++            AgxwMemoryUnlock(Adapter); return STATUS_INSUFFICIENT_RESOURCES;
++        }
++        ULONG gathered = 0;
++        ULONG hint = 0;
++        while (gathered < Pages) {
++            ULONG idx = RtlFindClearBitsAndSet(&pool->Used, 1u, hint);
++            if (idx == MAXULONG) {
++                for (ULONG j = 0; j < gathered; j++)
++                    RtlClearBits(&pool->Used, indices[j], 1u);
++                AgxwMemoryUnlock(Adapter);
++                ExFreePoolWithTag(indices, AGXW_ALLOCATION_SHADOW_POOL_TAG);
++                return STATUS_INSUFFICIENT_RESOURCES;
++            }
++            indices[gathered] = idx;
++            Physical[gathered] = pool->Physical[idx];
++            Cpu[gathered] = pool->Cpu[idx];
++            gathered++;
++            hint = (idx + 1u < pool->TotalPages) ? (idx + 1u) : 0u;
++        }
++        pool->Leased += Pages;
++        *First = MAXULONG;
++        *IndicesOut = indices;
++        AgxwMemoryUnlock(Adapter);
+     }
+-    pool->Leased += Pages;
+-    *First = first;
+-    AgxwMemoryUnlock(Adapter);
+     /* Pages are exclusively reserved in pool->Used; zero MmNonCached backing
+      * outside DeviceLock so primary creation never stalls DWM submits. */
+     for (ULONG i = 0; i < Pages; i++) {
+@@ -1584,13 +1616,32 @@
+     return STATUS_SUCCESS;
+ }
+ 
+-static VOID AgxwG17PrimaryPoolRelease(PAGXW_ADAPTER Adapter, ULONG First, ULONG Pages)
++static VOID AgxwG17PrimaryPoolRelease(PAGXW_ADAPTER Adapter, ULONG First,
++    ULONG Pages, ULONG *Indices)
+ {
+     AGXW_G17_PRIMARY_POOL *pool;
+     AgxwMemoryLock(Adapter);
+     pool = Adapter->G17PrimaryPool;
+     if (pool == NULL || Pages == 0 || Pages > pool->TotalPages ||
+-        First > pool->TotalPages - Pages || pool->Leased < Pages ||
++        pool->Leased < Pages) {
++        KeBugCheckEx(DRIVER_VERIFIER_DETECTED_VIOLATION,
++            0x41575839u, (ULONG_PTR)Adapter, First, Pages);
++    }
++    if (Indices != NULL) {
++        for (ULONG i = 0; i < Pages; i++) {
++            ULONG idx = Indices[i];
++            if (idx >= pool->TotalPages || !RtlAreBitsSet(&pool->Used, idx, 1u)) {
++                KeBugCheckEx(DRIVER_VERIFIER_DETECTED_VIOLATION,
++                    0x41575839u, (ULONG_PTR)Adapter, idx, Pages);
++            }
++            RtlClearBits(&pool->Used, idx, 1u);
++        }
++        pool->Leased -= Pages;
++        AgxwMemoryUnlock(Adapter);
++        ExFreePoolWithTag(Indices, AGXW_ALLOCATION_SHADOW_POOL_TAG);
++        return;
++    }
++    if (First > pool->TotalPages - Pages ||
+         !RtlAreBitsSet(&pool->Used, First, Pages)) {
+         KeBugCheckEx(DRIVER_VERIFIER_DETECTED_VIOLATION,
+             0x41575839u, (ULONG_PTR)Adapter, First, Pages);
+@@ -2687,7 +2738,8 @@
+                 RecordCount * sizeof(*block->ElasticCpuPages), AGXW_ALLOCATION_SHADOW_POOL_TAG);
+             if (block->ElasticCpuPages == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; goto fail; }
+             status = AgxwG17PrimaryPoolLease(Adapter, (ULONG)RecordCount,
+-                block->PhysicalPages, block->ElasticCpuPages, &block->PoolFirstPage);
++                block->PhysicalPages, block->ElasticCpuPages, &block->PoolFirstPage,
++                &block->G17PrimaryIndices);
+             if (!NT_SUCCESS(status)) goto fail;
+             block->G17PrimaryLease = TRUE;
+             block->PoolPageCount = (ULONG)RecordCount;
+@@ -2779,8 +2831,11 @@
+         records = block->Records;
+         for (index = 0u; index < RecordCount; index++)
+             AgxwMemorySourceAliasRelease(&records[index].Alias);
+-        if (block->G17PrimaryLease)
+-            AgxwG17PrimaryPoolRelease(Adapter, block->PoolFirstPage, block->PoolPageCount);
++        if (block->G17PrimaryLease) {
++            AgxwG17PrimaryPoolRelease(Adapter, block->PoolFirstPage, block->PoolPageCount,
++                block->G17PrimaryIndices);
++            block->G17PrimaryIndices = NULL;
++        }
+         if (block->PoolLeaseActive)
+             AgxwBackingPoolRelease(
+                 Adapter, block->PoolFirstPage, block->PoolPageCount,
+@@ -3139,7 +3194,9 @@
+                       sizeof(Records[index].Backing));
+     }
+     if (block->G17PrimaryLease) {
+-        AgxwG17PrimaryPoolRelease(block->Adapter, block->PoolFirstPage, block->PoolPageCount);
++        AgxwG17PrimaryPoolRelease(block->Adapter, block->PoolFirstPage, block->PoolPageCount,
++            block->G17PrimaryIndices);
++        block->G17PrimaryIndices = NULL;
+         block->G17PrimaryLease = FALSE;
+     }
+     if (block->PoolLeaseActive) {
+diff -ruN kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmSubmit.c kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmSubmit.c
+--- kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmSubmit.c	2026-12-19 12:43:37.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmSubmit.c	2026-12-21 11:02:36.447270829 -0300
+@@ -137,6 +137,19 @@
+     }
+     status = AgxwResolveSubmitContextLocked(
+         Submit->hContext, Adapter, &view);
++    if (!NT_SUCCESS(status)) {
++        PAGXW_CONTEXT context = (PAGXW_CONTEXT)Submit->hContext;
++
++        if (Submit->Flags.ContextSwitch && context != NULL &&
++            context->Magic == AGXW_CONTEXT_MAGIC &&
++            context->Adapter == Adapter && context->InternalContext &&
++            context->Device != NULL &&
++            context->Device->Magic == AGXW_DEVICE_MAGIC &&
++            context->Device->Adapter == Adapter &&
++            !context->Device->SystemDevice) {
++            status = STATUS_SUCCESS;
++        }
++    }
+     if (!NT_SUCCESS(status))
+         goto unlock;
+     (void)InterlockedIncrement(&Adapter->SubmissionPublicationInFlight);
+diff -ruN kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c
+--- kmdorig/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c	2026-12-19 22:39:34.000000000 -0300
++++ kmdclean/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c	2026-12-21 09:04:12.961272517 -0300
+@@ -5070,8 +5070,28 @@
+     snap.diag_dbstatus = g_AgxwPublishDiag.dbstatus;
+     g_AgxwLastHaltSnapPtr = &snap;
+     KeMemoryBarrier();
+-    KeBugCheckEx(VIDEO_TDR_FAILURE, (ULONG_PTR)St->Adapter, AGXW_G17R_HALT_BUGCHECK, step,
+-                 (ULONG_PTR)last);
++    {
++        /* 0.2.1.10: make the firmware state at the loss readable from
++         * the bugcheck parameters.  P3 = step | phase<<8 | halted<<12 |
++         * job_failed_stage<<16 | (uint8)job_status<<24 | (uint8)Result<<32;
++         * P4 = the draw-poll queue word (diag_words[0]) when there is no GpuOff detail. */
++        ULONG_PTR halt_p3 = (ULONG_PTR)(step & 0xffu);
++        ULONG_PTR halt_p4 = (ULONG_PTR)last;
++        if (St->Boot != NULL && St->Boot->g15 != NULL)
++        {
++            const struct agxw_g15_boot_state *bs =
++                (const struct agxw_g15_boot_state *)St->Boot->g15;
++            halt_p3 |= ((ULONG_PTR)(agxw_g15_boot_phase(St->Boot) & 0xfu) << 8) |
++                      ((ULONG_PTR)(bs->halted ? 1u : 0u) << 12);
++            if (last == 0u)
++                halt_p4 = (ULONG_PTR)bs->diag_words[0];
++        }
++        halt_p3 |= ((ULONG_PTR)(snap.job_failed_stage & 0xffu) << 16) |
++                  ((ULONG_PTR)((ULONG)snap.job_status & 0xffu) << 24) |
++                  ((ULONG_PTR)((ULONG)Result & 0xffu) << 32);
++        KeBugCheckEx(VIDEO_TDR_FAILURE, (ULONG_PTR)St->Adapter, AGXW_G17R_HALT_BUGCHECK, halt_p3,
++                     halt_p4);
++    }
+ }
+ 
+ /* After a loss: nothing still queued or running is ever reported, except the
+@@ -5474,9 +5494,39 @@
+ 
+ /* Boot 2: Lost is set only once the GPU is off (AgxwG17rHaltLocked), so a
+  * reset that reads it never reports success over a running GPU. */
++static VOID AgxwG17rDropAfterRecoveryLocked(AGXW_G17R_STATE *St, BOOLEAN DropAll, ULONG FaultSlot);
+ static VOID AgxwG17rLose(AGXW_G17R_STATE *St, struct agxw_g17_job *Job, LONG Result)
+ {
+     ULONG slot = St->InflightSlot != 0u ? St->InflightSlot : St->ActiveSlot;
++    /* 0.2.1.15: about twenty paths (compute dispatch, doorbell, publish ...) give up
++     * here without trying same-boot recovery.  On G16R a loss is a bugcheck (no GPU
++     * power-off), and the measured cause is the firmware sitting in phase 1 waiting
++     * for the host.  Answer it first; only a failed handshake is a loss. */
++    if (St->Boot != NULL && St->Boot->running && !St->Boot->faulted &&
++        InterlockedCompareExchange(&St->Lost, 0, 0) == 0 &&
++        KeGetCurrentIrql() == PASSIVE_LEVEL && agxw_g15_boot_phase(St->Boot) == 1u)
++    {
++        struct agxw_g17_job *rjob = St->SharedJob != NULL ? St->SharedJob : Job;
++        if (rjob != NULL && rjob->published && AgxwG17rV27JobRecover(rjob) == 0)
++        {
++            (VOID)InterlockedIncrement(&St->G15Recoveries);
++            (VOID)InterlockedExchange(&St->TimeoutPending, 0);
++            AgxwG17rDropAfterRecoveryLocked(St, TRUE, 0u);
++            if (St->ActiveSlot != 0u)
++            {
++                ULONG oldActive = St->ActiveSlot;
++                if (AgxwG17rRetractActiveLocked(St, AGXW_G17_DDI_SERVICE, 0u) == 0 &&
++                    oldActive < AGXW_G17R_SLOTS)
++                    St->Vm[oldActive].Redirected = TRUE;
++            }
++            if (St->SharedJobOwner != 0u)
++                AgxwG17rParkSharedJobLocked(St, St->SharedJobOwner);
++            AgxwG17rRecord(St, AGXW_G17_DDI_RESET, AGXW_G17_REASON_OK, STATUS_SUCCESS, 0u,
++                           (ULONGLONG)(ULONG)InterlockedCompareExchange(&St->G15Recoveries, 0, 0));
++            (VOID)InterlockedExchange(&St->JournalUrgent, 1);
++            return;
++        }
++    }
+     if (slot != 0u && slot < AGXW_G17R_SLOTS && St->Vm[slot].Process != NULL)
+     {
+         PAGXW_PROCESS proc = (PAGXW_PROCESS)St->Vm[slot].Process;

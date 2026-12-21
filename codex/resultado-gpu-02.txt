@@ -1,0 +1,25 @@
+1. **Encargo gpu-02 completado en host.**
+2. Leí `informe-gpu-01.md` y reproduje los tres problemas.
+3. Modifiqué únicamente la copia de trabajo `glass/`.
+4. `glass-base/` permanece intacta.
+5. Corregí la espera circular entre HPD_HIGH y STREAMING.
+6. Cinco sondeos consecutivos producen un único anuncio.
+7. SET_MODE se solicita al confirmar la ruta activa.
+8. La presentación queda bloqueada hasta completar el primer intercambio.
+9. El controlador comprueba la propiedad exclusiva de J773g.
+10. Se acotaron las esperas y los reintentos de anuncio.
+11. AURA8182 exige las cinco ventanas antes de iniciar el mapeo.
+12. Pasaron los 31 subconjuntos incompletos y cinco ventanas truncadas.
+13. La selección distingue exactamente 119,88 y 120 Hz.
+14. Se comprobaron 65.537 códigos de frecuencia 16.16.
+15. Eliminé los modos de clonación ajenos al catálogo.
+16. Los dos buffers tienen 36 MiB útiles cada uno.
+17. Se verificaron seis restauraciones ante fallos inyectados.
+18. También se probaron desconexión, reentrada y rechazo de otro propietario.
+19. Las pruebas ordinarias, ASan y UBSan pasaron.
+20. LeakSanitizer quedó desactivado por restricciones de `ptrace`.
+21. **Pendiente físico:** falta la entrega fiable del framebuffer heredado.
+22. Sin ella, el controlador rechaza el cambio antes de programar DCP.
+23. Entregué `INFORME-gpu-02.md` con referencias, comandos y resultados.
+24. Entregué `gpu-02.diff` y `gpu-02-completo.diff`, este último aplicable.
+25. Sin red, hardware, instalación ni compilación Windows.

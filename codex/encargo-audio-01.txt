@@ -1,0 +1,40 @@
+Encargo audio-01. Responde en español. Trabaja SOLO dentro de tu carpeta (codex/audio-01). Sin red, sin hardware. Escribe código nuevo solo en audio-01/pruebas/ y audio-01/propuesta/.
+
+Contexto: driver de Windows AppleAopAudio (Glass) para el audio del Mac mini M4 (J773g, SoC T8132). El AP programa el ADMAC (admac-base-ns, G = 0x393800000) y el coprocesador AOP gestiona los nodos de audio (cout = salida del jack, cin = micro del jack) por EPIC, con estados 'idle' → 'pw1 ' (RegistersOn) → 'pwrd' (StartIO).
+- Fuentes del driver: audio-01/fuentes/AppleAopAudio. Lo relevante está en AppleAopT8132Rt.c (T8132DoStep, T8132FabricOn, T8132Resm, T8132DmaInit/Push/Pop, T8132ChanOps, T8132ServiceCout/Cin, T8132PowerDown), AppleAopT8132Core.c/.h (ntasi_t8132_jack_plan, operaciones del ADMAC) y T8132-AUDIO.md.
+- Ingeniería inversa de macOS (AudioDMAController-T8132 y AppleIOPADMAStream): audio-01/INFORME-re-audio.md. Las direcciones de canal son TX k = G+0x8000+0x200k y RX k = G+0xC000+0x200k, con k = ch>>1. cout usa ch4 (BAN2TX = 0x393808400) y cin ch5 (BAN2RX = 0x39380C400).
+- Runner de laboratorio (Python, corre en el portátil por el proxy m1n1/aura, sin Windows): audio-01/runner/t8132_aop_audio.py, con sus dependencias en runner/aura. proxy.py tiene set_exc_guard/GUARD/get_exc_count.
+- PMGR, del ADT real: AUDIO_A ps 0x388284020 → AUDIO_FR 0x388284090 → AUDIO_P 0x3882840b8 → AUDIO_BASE_NS_A 0x3882840d8 (todos no_ps, los gestiona el AOP). El clock-gate del ADMAC (342) es «AUDIO-LLT-V», virtual y sin registro PS.
+
+Lo que pasó hoy (los dos casos vienen del hipervisor; contexto completo en audio-01/crashes-hv.txt):
+- La salida del jack funciona. 0013d (diff en audio-01/) pone los 24 bits alineados abajo. RUN DONE_OK, lpbk 24000/24000 en BAN3.
+- Corte A: en el arranque 5 hubo 7 streams cout sin problema (frames 2250240, 0 underruns, último estado persistido cout 'idle'). Unos 20 min después de la última reproducción, sin que nadie tocara nada, aborto externo síncrono (ESR_EL2 0x92000410, EC 0x24, ISS 0x410).
+  - FAR/IPA 0x393808400 (BAN2TX + 0), en `ldr w8,[x8]` dentro de AppleAopT8132Rd.
+  - Lo más probable: un stream nuevo (un sonido de Windows) tras el reposo.
+- Corte B: en el arranque 8 (otro arranque, RUN nuevo), YouTube sonó bien por cout. Después el usuario abrió la Grabadora con el micro del jack, el primer start de cin, y hubo el mismo aborto, en 0x39380C400 (BAN2RX + 0).
+  - Puede que cout se hubiera parado poco antes (vídeo en pausa): plan de parada CODEC_MUTE, ADMAC_STOP, CODEC_CLOCK_OFF, IDLE ('pwrd'→'pw1 '→'idle').
+- El bloque global G respondió en los dos casos: el T8132Resm del paso CHECK_FABRIC lee G+0x10 antes de ADMAC_CONFIG, y T8132FabricOn devolvió éxito (AUDIO_BASE_NS_A actual 0xF). Lo que no respondió fue el bloque de canal BAN2.
+
+Preguntas (con fichero:línea):
+1. Con el código del driver: en cada caso, qué secuencia exacta de pasos y accesos MMIO lleva a la primera lectura de BAN2 + 0. ¿Qué función la hace (T8132DmaInit, ChanOps de config/start/stop, DmaPop…)? ¿Hay alguna ruta que toque el canal sin pasar antes por CHECK_FABRIC?
+2. Con el INFORME de RE: qué hace macOS justo antes de tocar los registros de canal después de un reposo. Orden setActive(1)/'pw1 ' → aPSC 'RESM' (_gatePower(1): init, resetChannel de todos los canales, reaplicar configuración, IRQs) → armado del DMA → 'pwrd'; y al parar, 'SUSP' → idle.
+   - ¿Espera algo entre 'pw1 ' y el primer acceso al canal (notificación, sondeo de estado, retardo)?
+   - ¿Qué diferencias hay con nuestro plan (ntasi_t8132_jack_plan y T8132Resm, que solo borra los bits 4-6 de G+0x10 si están puestos)?
+   - Ordena las hipótesis por probabilidad: el AOP apaga o desconecta el reloj del bloque de canal al pasar a idle; el reset de canal que hace RESM es necesario; falta una espera tras 'pw1 '; bits de G+0x10; padres AUDIO_P/AUDIO_FR/AUDIO_A del PMGR; otra.
+3. Propuesta A, experimento de laboratorio sin Windows (propuesta/t8132_idle_probe.py, que importa o reutiliza el runner). Debe reproducir y medir:
+   - arranque del AOP como el runner;
+   - start de cout **sin sonido** (sin tono ni CODEC_PLAY, códec en mute);
+   - stop hasta 'idle';
+   - cada 30 s durante hasta 30 min: lectura de los 4 PS (AUDIO_A/FR/P/BASE_NS_A), G+0x10, G+0x24, G+0x74 y el estado de los nodos cout/cin por EPIC. Además, una sonda de BAN2TX+0, BAN2RX+0 y BAN3TX+0 con set_exc_guard(GUARD.SKIP|GUARD.SILENT) y get_exc_count, para saber si el bloque responde sin tumbar el proxy;
+   - cuando un bloque deje de responder, probar por orden remedios no destructivos, sondeando después de cada uno: (a) 'pw1 ' del nodo; (b) T8132Resm; (c) el RESM completo de macOS (resetChannel de los canales del nodo); (d) despertar los padres del PMGR.
+   - JSON por paso.
+   - Seguridad: nada audible, SDZ siempre bajo, nada de altavoz, sin escrituras persistentes, sin NVMe. Reglas del runner existente: PMGR antes de cualquier MMIO; el ADMAC solo con AUDIO_BASE_NS_A encendido.
+   - Pruebas con un proxy falso en pruebas/ (direcciones, orden, que nunca escriba fuera de lo listado).
+4. Propuesta B, endurecimiento del driver (propuesta/0013e.diff sobre fuentes/, con test de host si aplica), para que un stream no pueda tumbar Windows aunque el bloque esté apagado:
+   - qué comprobar antes del primer acceso al canal en cada start;
+   - qué hacer si falla (error limpio, sin MMIO);
+   - si conviene hacer el RESM completo como macOS (resetChannel de los canales usados) en cada activación, y mantener los nodos en 'pw1 ' en lugar de 'idle' mientras el driver esté cargado, si eso evita el apagado.
+   - Señala lo que sea seguro (código o ADT) y lo que sea inferido.
+5. Opcional: viabilidad de que el hipervisor (aura, modo nativo de Windows) absorba un aborto externo síncrono en la ventana del ADMAC (0x393800000 + 0x34000). Devolvería todo unos en el registro destino y avanzaría ELR, en lugar de abortar el invitado. Riesgos y dónde iría. Solo diseño.
+
+Entrega: audio-01/INFORME-audio-01.md (conclusiones primero, después el detalle con fichero:línea), propuesta/ y pruebas/ con instrucciones de ejecución. No incluyas datos personales.

@@ -1,0 +1,1 @@
+Get-Process | % { $p = $_; try { if ($p.Modules | ? { $_.ModuleName -match 'AuroraD3D1[12]|vulkan_aurora' }) { "{0} {1} {2}" -f $p.Id, $p.ProcessName, (($p.Modules | ? { $_.ModuleName -match 'Aurora|vulkan_aurora' } | % ModuleName) -join ',') } } catch {} }

@@ -1,0 +1,2 @@
+Get-ChildItem C:\Users\<usuario>\dbm-windows\toolchain -Recurse -Filter d3d10umddi.h -EA 0 | select -First 1 | % { $f=$_.FullName; $f; Select-String -Path $f -Pattern "CROSS_ADAPTER|CrossAdapter" | select -First 8 | % { $_.LineNumber.ToString() + ": " + $_.Line.Trim() } }
+Get-ChildItem C:\Users\<usuario>\dbm-windows\toolchain -Recurse -Filter d3dukmdt.h -EA 0 | select -First 1 | % { Select-String -Path $_.FullName -Pattern "CrossAdapter" | select -First 4 | % { $_.LineNumber.ToString() + ": " + $_.Line.Trim() } }

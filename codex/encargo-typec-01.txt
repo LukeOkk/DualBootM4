@@ -1,0 +1,25 @@
+Encargo typec-01. Responde en español. Trabaja SOLO dentro de tu carpeta (codex/typec-01). Sin red, sin hardware. Código nuevo solo en typec-01/propuesta/ y typec-01/pruebas/.
+
+Contexto: aura (fork de m1n1) es el hipervisor que arranca Windows 11 ARM64 en un Mac mini M4 (J773g, T8132). Fuentes en typec-01/src (usb_typec.c/.h, usb.c, tps6598x*.c/.h, ace3.*, spmi.c, aic.c, hv/ y hv/windows/). Pruebas Python de typec en typec-01/tests-python. Notas del día que lo hizo funcionar en typec-01/hallazgos-usbw.txt.
+- El USB-C trasero 4 = usb-drd3, con el HPM hpm3 (TPS6598x/ACE3 por SPMI).
+- Al arrancar, usb_typec.c despierta el HPM, ve «plain USB partner, in APP and S0: no cold reset» y espera partners.
+  - Con un partner, manda el 4CC «USBw» 0x00 (el par USB 2 al host USB del Mac, como XNU al arrancar su host).
+  - Después, usb_hpm_irq_handover() devuelve las máscaras de IRQ y aura entrega el DWC3/XHC3 al invitado («USB3: releasing controller for guest»).
+- Windows ve el XHC3 (ACPI\PNP0D10\3). No hay driver de HPM en Windows.
+
+Problema medido hoy:
+- Teclado (USB 2, 31E3:1402) enchufado ANTES del arranque: Windows lo ve en el XHC3. Funciona.
+- El mismo teclado enchufado con Windows en marcha: carga (5 V, la configuración de fuente de macOS se conserva), pero el root hub del XHC3 queda sin hijos y sin «Device Descriptor Request Failed». El par USB 2 no llega al host.
+- Hipótesis: tras detach/attach, el HPM vuelve a su mux USB 2 por defecto y nadie repite USBw.
+
+Preguntas y entrega (con fichero:línea):
+1. En el código: qué hace exactamente USBw y qué estado deja. ¿El HPM lo conserva tras un detach? ¿Hay algún registro o configuración (Port Config 0x28, Port Control 0x29, Global System Config 0x27…) que haga persistente la ruta USB 2 al host, de forma volátil (sin escrituras persistentes: FLxx, PTCx, PBMx, DBfg prohibidos)?
+2. Después de entregar Windows, ¿quién atiende la IRQ del HPM (AIC, línea del ADT, SPMI)? ¿Usa Windows (o Glass) el SPMI? Busca en hv/windows indicios de que el invitado tenga acceso al controlador SPMI o a la línea IRQ del HPM.
+3. Propuesta de soporte en caliente, en orden de preferencia y riesgo:
+   (a) en el HV (EL2), vigilar hpm3 por IRQ o por sondeo de baja frecuencia (p. ej. cada 1 s desde un temporizador o tick ya existente) y, al detectar un attach nuevo con conexión de datos y sin ruta al host, repetir USBw 0x00. Cuida la exclusión con cualquier uso del SPMI por el invitado, los tiempos y el registro en consola;
+   (b) desde el lanzador Python, en las pausas del WDT (cada 40 s);
+   (c) un driver de Windows mínimo.
+   Para la elegida: diff contra src/ en propuesta/, con test de host si el árbol los tiene para typec, y un plan de prueba en el Mac: enchufar y desenchufar el teclado con Windows en marcha. Sin tocar el resto de puertos: hpm0 lleva el túnel USB4 del SSD de Windows y hpm1 el cable del proxy, que no se puede romper.
+4. Riesgos: hpm1 (proxy), hpm0 (túnel), el HV en ruta crítica, el SPMI compartido.
+
+Entrega: typec-01/INFORME-typec-01.md (conclusión primero) + propuesta/ + pruebas/. Sin datos personales.

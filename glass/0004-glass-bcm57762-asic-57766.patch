@@ -12,7 +12,7 @@ index 737ba30e..b0ec91a1 100644
 +     * chip): Mu's ACPI copy of the ADT lan-1gb local-mac-address, then the chip
 +     * after the bootcode, then a flagged random LAA.  Measured 2026-12-15 on the
 +     * J773g: the BCM57762 has no programmed address and reads Broadcom's
-+     * placeholder 00:10:18:00:00:00, while ACPI carries Apple's (they differ). */
++     * placeholder <MAC>, while ACPI carries Apple's (they differ). */
      chipOk = b57_read_chip_mac(&Context->Core, chip) ? TRUE : FALSE;
      acpiOk = BcmAcpiMac(Context, acpi);
      if (chipOk && acpiOk)

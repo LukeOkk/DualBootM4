@@ -1,0 +1,29 @@
+Encargo: limpiar un árbol de Mesa (drivers de GPU Apple para Windows) separando ARREGLOS REALES de DIAGNÓSTICO TEMPORAL. Trabaja solo dentro de esta carpeta. No uses red. No hace falta compilar (no hay toolchain); sí debes dejar el código sintácticamente coherente (llaves, #ifdef, variables usadas/no usadas).
+
+Material:
+- `mesa/` es un repositorio git mínimo: el commit base contiene solo los archivos tocados (base upstream 080cb044b) y el árbol de trabajo tiene aplicado `wip.diff`, que mezcla arreglos reales con instrumentación de depuración. `git -C mesa diff` muestra todo. `mesa/src/util/tests/cache_win32.c` es un archivo nuevo sin seguimiento (prueba de la caché de disco). Ignora `cache_win32.c.nuevo` (copia sobrante).
+- `archivos.txt`: lista de archivos tocados.
+
+Qué es DIAGNÓSTICO y debe desaparecer por completo (revertir a la base esas líneas):
+- Todo lo que escriba en `C:\Users\...\dbm\...` (hkmem.txt, vkerr.txt, evict.txt, layout.txt, atlaslog, spv\*.spv, etc.), las funciones `dbm_memlog`, `dbm_atlas_log`, `dbm_probe_thread` y similares, cualquier identificador con prefijo `dbm_`/`DBM`, contadores `probe_*`, `agx_dbm_evict_site`, variables `dbm_ev_*`, la opción `HK_MEM_PROBE` y su código, volcados de SPIR-V en vk_shader_module.c, registros de atlas/imágenes (hk_image.c, hk_image_view.c, hk_cmd_*.c), el registro `vkerr` de vk_log.c, etiquetas `errno = 1001..1004/3000+` marcadas «DBM diag», ficheros bandera como `cache-key-estable` y `eventos-sin-sondeo`, contadores de diagnóstico de disk_cache.c, y `#include` añadidos solo para ese diagnóstico.
+- En hk_event.c: todo es diagnóstico (contadores e interruptor por fichero bandera) -> dejar el archivo igual que la base.
+- `src/aurora/lib/agx_bo.c` y `src/gallium/drivers/aurora/agx_batch.c`: solo diagnóstico -> igual que la base.
+
+Qué es ARREGLO REAL y debe conservarse exactamente:
+1. `src/aurora/vulkan/hk_device_memory.c/.h`, `hk_physical_device.c`: `hk_os_available_memory()` (límite por RAM libre y commit), presupuesto de heaps, y el bloque `#ifdef _WIN32` que añade `AGX_BO_NO_CPU_MAP` a la memoria privada DEVICE_LOCAL.
+2. `src/aurora/compiler/agx3_lower_texture_publications.c`: arreglo de lectura fuera de límites.
+3. `src/aurora/vulkan/hk_queue.c`: el arreglo del troceo de envíos con el contrato v6 (comentario «DualBootM4: with the v6 write contract the submit loop also splits ...») y la reserva mínima de memoria (`HK_MEMORY_RESERVE_MIN` / 256 MiB) si está ahí; quitar sondas, volcados y `dbm_memlog`.
+4. `src/aurora/vulkan/hk_wsi.c` y `src/vulkan/wsi/wsi_common_win32.cpp`: WSI por GDI como opción por defecto (conservar la lógica; quitar contadores `probe_gdi_*` y registros).
+5. `src/util/disk_cache.c`, `disk_cache_os.c`, `disk_cache_os.h`, `src/util/meson.build`, `src/util/tests/cache_win32.c`: la caché de shaders en disco para Windows (conservar la implementación; quitar solo contadores/registros de diagnóstico).
+6. `src/aurora/vulkan/hk_instance.c`: el hash de las secciones de código del PE dentro de la clave de build (conservar el bucle sobre secciones); quitar el interruptor `dbm_stable`/`cache-key-estable` y cualquier registro.
+7. `src/aurora/lib/agx_bridge_vma.c` y el bloque de `src/aurora/lib/agx_device.c` con el comentario «See agx_bridge_vma.c: D3D11 now also owns [1088 MiB, 2 GiB)»: ampliación de la ventana USC de D3D11. En agx_device.c quitar el volcado `layout.txt` y la marca `agx_dbm_evict_site`.
+8. `src/aurora/lib/agx_device_d3dkmt.c`: conservar (a) el bloque grande al final de `agx_d3dkmt_open_device_rt` que, si GET_PARAMS no casa con la identidad, enumera adaptadores y adopta el AppleAgxWddm real (pantalla indirecta IddCx); (b) el cambio de una línea en `_IOC(...DRM_IOCTL_ASAHI_QUEUE_CREATE...)` si es un arreglo y no diagnóstico; (c) el interruptor de sincronización explícita, pero renombrado y documentado: función `d3dkmt_force_explicit_sync()` que lee la variable de entorno `AURORA_D3DKMT_SYNC_EXPLICIT_ALL=1` (comentario: solución temporal mientras el seguimiento de rangos sucios de BO EXPLICIT_CPU_SYNC pierde escrituras en D3D11), con su prototipo antes del primer uso, usada en los dos sitios donde se calcula `AGXW_SUBMIT_SYNC_EXPLICIT_CPU_SHADOWS`. Quitar `dbm_memlog`, el hilo sonda, `<psapi.h>` si solo lo usa la sonda, y las etiquetas errno.
+9. `src/gallium/frontends/aurora_d3d11/aurora_resource.c`: superficies cross-adapter (pitch 128, alto múltiplo de 4, mensaje de error ampliado). `aurora_adapter.c`: conservar si es la lista blanca `AgxwFirstDrawExes` u otra función real; describe en el informe qué hace.
+10. `meson.build`, `src/aurora/lib/meson.build`, `src/aurora/libagx/meson.build`, `src/aurora/vulkan/meson.build`, `src/compiler/clc/mesa_clc.c`, `src/aurora/lib/agx_linker.c`: decide leyendo el cambio; son probablemente arreglos de compilación cruzada x64/MinGW o arreglos reales. Consérvalos salvo que sean claramente diagnóstico, y explícalos en una línea cada uno.
+
+Entrega (en esta carpeta):
+- El árbol `mesa/` ya limpio.
+- `limpio.diff` = `git -C mesa diff` (más el archivo nuevo incluido como alta) tras la limpieza.
+- `INFORME.md`: tabla por archivo (qué arreglo se conserva, qué diagnóstico se quitó) y una lista «DUDAS» con cualquier bloque que no hayas podido clasificar con seguridad (archivo y líneas). Si dudas, CONSERVA y anótalo.
+- Comprobaciones que debes ejecutar y pegar en el informe: `grep -rn -i "dbm\|hkmem\|vkerr\|evict\.txt\|layout\.txt\|cache-key-estable\|eventos-sin-sondeo\|Users" mesa/src mesa/meson.build` (debe quedar vacío salvo comentarios legítimos que cites), y `git -C mesa diff --stat`.
+Respuesta final breve: número de archivos que quedan modificados, líneas +/-, y las dudas.

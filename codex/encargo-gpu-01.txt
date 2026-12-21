@@ -1,0 +1,18 @@
+Encargo gpu-01 (solo lectura del código; escribe únicamente en tu carpeta de trabajo). Responde en español.
+
+Contexto: proyecto DualBootM4 = Windows 11 ARM64 nativo en un Mac mini M4 (Mac16,10, placa J773g, SoC T8132, GPU G16G).
+Pila: aura (fork de m1n1 con hipervisor), Project Mu (UEFI) y Glass (drivers de Windows).
+Hoy Windows funciona con HDMI 2560x1440@120 (pantalla vía el framebuffer que deja iBoot/Mu), USB, Ethernet, Wi-Fi, BT y audio (en pruebas). La GPU es lo siguiente.
+
+Árboles (léelos, no los modifiques):
+- Glass: /home/deck/dualbootm4-tareas/t06/glass-audio-t8132/glass  (drivers/AppleAgxWddm, AppleAgxGpu, AppleGpu, AppleDcp, AppleDisplay, AppleDisplayExt*, docs/gpu, gpu/)
+- Mu: /home/deck/dualbootm4-build/work/DualBootM4/mu/Silicon/Apple/AppleSiliconPkg (busca G16/G17/GPU/DCP/J773g, p. ej. Drivers/AcpiPlatformDxe/AuraG17GpuDevice.c)
+- aura: /home/deck/dualbootm4-tareas/t06/relink/aura (docs/windows-gpu-fw.md, docs/t8122-gpu-diagnostics.md, src/hv/windows/*gpu*) y el cliente /home/deck/dualbootm4-tareas/t06/usb4/proxyclient-m7e/aura/j773g_probe_gpu.py
+
+Quiero un informe (archivo informe-gpu-01.md en tu carpeta, y un resumen de 40 líneas como respuesta final) que conteste con rutas fichero:línea:
+1. Qué existe hoy para el J773g/T8132/G16 en cada árbol: driver WDDM/KMDOD/IDD de pantalla, driver de GPU (ASC/RTKit/firmware/UAT), sondas, contratos con Mu (_CRS, /chosen, propiedades) y qué hace cada pieza. Qué SoC/GPU soporta de verdad cada driver (T6020/G14X, T8142/G17, T8132/G16...).
+2. Estado real: qué está probado en hardware J773g y qué solo en pruebas de host. Busca BUILD-STATUS.md, NEEDS-HARDWARE.md, informes y comentarios con fechas.
+3. La pantalla: cómo se muestra hoy el HDMI en Windows (GOP/framebuffer de Microsoft Basic Display, o un driver de Glass), y qué haría falta para cambiar de modo/resolución o tener un segundo monitor (AppleDcp/AppleDisplay): ¿existe ruta para T8132?
+4. Recomendación razonada para el primer hito, con riesgos: (a) un driver de pantalla (DOD/IDD sobre DCP o el framebuffer), o (b) arrancar el ASC de la GPU (firmware, RTKit, UAT) para tener aceleración. Indica qué valores específicos del T8132/J773g hacen falta y de dónde deben salir: del ADT real del Mac (no lo tienes y no lo pidas; enumera qué nodos/propiedades) o del firmware que carga iBoot. Nunca propongas copiar tablas de otro SoC.
+5. Un plan de 3–6 pasos pequeños y verificables, cada uno con «cómo se prueba sin riesgo» (sonda de solo lectura primero, nada de escrituras persistentes, nada que toque NVRAM/firmware/SEP).
+No ejecutes nada contra hardware. No uses red. No copies binarios ni firmware de Apple al informe.

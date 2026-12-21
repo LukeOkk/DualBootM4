@@ -1,0 +1,49 @@
+ENCARGO hdmi-audio-01 — Audio por HDMI en Windows 11 ARM64 nativo sobre Mac mini M4 (J773g, SoC T8132)
+
+Contexto (todo lo que necesitas está en este directorio; no hay red):
+- Windows arranca nativo vía aura (fork de m1n1) + Mu (UEFI). El HDMI de imagen funciona: aura configura
+  el motor DCPEXT0 por la interfaz iBoot (aura-src/dcp_iboot.c, display.c, kboot_display_*.c; experimentos
+  en proxyclient/) y Windows pinta sobre el framebuffer que deja Mu (Basic Display). Windows NO habla con el DCP.
+- datos-hdmi-audio-adt.json: nodos reales del ADT de este Mac (dp-audio0/1/2, sio, sio-dma, dart-sio,
+  dcpext0, dcp, dptx-phy, dp2hdmi-gpio0, port-hdmi-1, display-crossbar0…). Claves ya vistas: dcpext0.audio
+  -> dp-audio1; dp-audioN.dma-parent -> /arm-io/sio/iop-sio-nub/sio-dma; canales SIO 0x64/0x66/0x68;
+  sio-nub pre-loaded=1 (iBoot cargó el firmware del SIO), user-power-managed.
+- datos-pmgr-hdmi-audio.json: cadenas PMGR reales (DPA0/DPA1/DPA2 -> DPA_P -> SIO …) con direcciones PS.
+- ref-asahi/: fuentes públicas de Asahi Linux (DCP av/dpavserv/dptxep/afk/audio.c, apple-sio.c, mca.c)
+  que implementan audio DP/HDMI en M1/M2 vía DCP + SIO. Úsalas como referencia de protocolo; todo valor
+  específico de T8132/J773g debe salir de los JSON del ADT, nunca copiar tablas de otro SoC.
+- glass/: drivers Windows del proyecto (AppleRtkit = cliente RTKit/mailbox ASC en KMDF; AppleAopAudio =
+  driver de audio PortCls/WaveRT ya funcionando para el jack, con su patrón de estados, telemetría en
+  registro y pruebas de host en tests/run-host-tests.sh).
+- aura-src/sio.c: lo que aura ya sabe del SIO.
+
+Objetivo: dejar diseñado y, en lo posible, escrito el camino para que Windows tenga un endpoint de audio
+"HDMI" (estéreo PCM 48 kHz 16/24 bit como mínimo; volumen por Windows = volumen por software del motor de
+audio vale) que suene por la tele/monitor conectados al HDMI del Mac.
+
+Entregables (en propuesta/ y un INFORME-hdmi-audio-01.md en español):
+1. Mapa del protocolo para T8132: qué endpoints RTKit del DCPEXT0 hay que hablar (dpavserv / av / dptx /
+   system, servicio EPIC/AFK), secuencia exacta para habilitar audio en el enlace DP->HDMI (ELD/infoframe,
+   formato, canal), y protocolo del SIO (mensajes, parámetros de shim/dmashim del ADT decodificados,
+   configuración del canal 0x66 para dp-audio1). Señala qué partes son seguras (solo lectura) y cuáles
+   cambian estado.
+2. Cuestión crítica: el DCPEXT0 ya está corriendo (lo arrancó aura y quedó atendido por su sesión RTKit).
+   Explica cómo Windows puede tomar el mailbox del DCPEXT0 y del SIO SIN apagar la imagen (¿aura debe dejar
+   la sesión RTKit en un estado concreto/handoff? ¿hace falta reiniciar endpoints? ¿qué hace Asahi al
+   heredar el DCP de m1n1?). Propón el cambio mínimo en aura (diff en propuesta/aura-handoff.diff contra
+   aura-src, sin aplicar) si hace falta.
+3. Script de laboratorio para el proxy de aura (propuesta/t8132_hdmi_audio_probe.py, estilo de
+   proxyclient/): fase A solo lectura (estado PMGR de DPA1/DPA_P/SIO, estado RTKit del SIO y DCPEXT0,
+   listado de endpoints); fase B opcional con --encender que lleve el audio DP a reproducir SILENCIO
+   (muestras a cero) y verifique por contadores/estado que el stream avanza. Nada audible. Watchdog:
+   llamar a self.s.p.wdt_arm(178) o equivalente periódicamente si el script dura >60 s. Comprobar PMGR antes
+   de cualquier MMIO (leer un bloque apagado cuelga el SoC).
+4. Diseño del driver Windows (propuesta/DISENO-driver-hdmi.md): ¿nuevo driver "AppleDpAudio" o ampliar
+   AppleAopAudio? Recursos ACPI necesarios (Mu publica tablas DSDT/SSDT: lista exacta de MMIO/IRQ del DCPEXT0
+   ASC, SIO ASC, DART-SIO), interacción con DART, y esqueleto de código si te da tiempo
+   (propuesta/AppleDpAudio/ con pruebas de host en el estilo de AppleAopAudio/tests).
+5. Viabilidad honesta: qué riesgo hay de tirar la imagen o colgar el SoC y cómo se recupera; estimación de
+   etapas.
+
+Reglas: no inventes valores de T8132; si un dato no está en el ADT/JSON, dilo y propón cómo medirlo con el
+proxy en solo lectura. No escribas fuera de este directorio. No compiles nada que requiera red.

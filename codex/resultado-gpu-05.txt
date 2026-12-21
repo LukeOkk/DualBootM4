@@ -1,0 +1,25 @@
+1. Entregado [INFORME-gpu-05.md](./INFORME-gpu-05.md), con las seis respuestas y referencias fichero:línea.
+2. **Recomiendo suspender las etapas 7 y 8.**
+3. La sesión 2 completó GRAPH correctamente en 139654 µs.
+4. El GFX quedó solicitado encendido, sin restauración de PS ni TVM.
+5. IDENTITY ordenó dos escrituras AXI2AF con bit 0 a uno.
+6. Desconocemos los valores originales y si los bits cambiaron realmente.
+7. El ASC tenía RUN bajo en ambas comprobaciones de IDENTITY.
+8. El segundo cero de la Trace ASC todavía no constituye una medición.
+9. GRAPH dejó 109 páginas privadas, 160 hojas y 20 mapas MMIO.
+10. No publicó la UAT ni arrancó el firmware.
+11. El KMD conserva las asignaciones y mapeos hasta reiniciar.
+12. No encontré trabajo diferido G16 que explique un acceso tardío al bus.
+13. Existen callbacks WDDM de parada y retirada, sin evidencia de su ejecución concreta.
+14. Existe ISR genérica, pero GPU0 carece de recurso IRQ en Mu.
+15. Los contadores del HV no muestran una tormenta sostenida antes del silencio.
+16. La última línea de g0 está completa. Faltan g1–g9 del bloque.
+17. El mismo PC, ELR1 y ESR1 ya aparecían antes de encender GFX.
+18. **Priorizaría aislar AXI2AF**, manteniendo abiertas las hipótesis de energía y bloqueo del HV.
+19. No hay documentación local que demuestre tráfico autónomo causado por esas habilitaciones.
+20. Tampoco está acreditada la seguridad de AND ~1 ni del apagado posterior.
+21. Sesión 3 propuesta con StopAfter 3, Flags 0 y KEEP durante 30 minutos.
+22. Sesión 4 propuesta con IDENTITY sin escrituras AXI, si pasa la anterior.
+23. Dejé el [cambio diagnóstico propuesto](./pruebas/diagnostico.diff) sin aplicar a Glass.
+24. Pasaron [117 casos de host](./pruebas/sonda.txt) mediante Python, sin compilador C disponible.
+25. Todo quedó dentro de gpu-05, sin red, hardware ni modificaciones de las fuentes.

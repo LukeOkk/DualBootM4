@@ -1,0 +1,12 @@
+Preparé los cuatro parches propuestos, sin modificar las fuentes originales.
+
+- [01 — Mu](01-mu-hub-frontal.patch) · `hub-flash-oe`, trazas temporizadas y relectura de PORTSC.
+- [02 — aura](02-aura-winboot.patch) · Validación de la nueva clave.
+- [03 — Sonda USB3](03-aura-sonda-usb3.patch) · Solo lectura, con comprobaciones PMGR.
+- [04 — Glass](04-glass-usb-ram.patch) · Complemento para acreditar hijos del hub desde RAM.
+- [Plan de ejemplo](plan-frontal.ejemplo.json) · Intentos b7 y b8 y criterios corregidos.
+- [LEEME.md](LEEME.md) · Evidencias, riesgos, reversión, pruebas y dudas pendientes.
+
+**Verificación:** los cuatro parches pasan `git apply --check` y los cuatro archivos Python resultantes compilan.
+**Pendiente de aprobación:** las escrituras GPIO `input` y `high`. Los ADT disponibles no identifican un regulador frontal VBUS/CC inequívoco.
+Sin compilación de firmware, pruebas de hardware, acceso a dispositivos ni commits.

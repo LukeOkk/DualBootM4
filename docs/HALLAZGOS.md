@@ -540,7 +540,7 @@ Parche de Codex: /home/deck/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4
 
 **Ethernet funcionando (20:33Z):**
 - B57Stage 14, ChipId 0x57766000, 1000 Mb/s full dúplex, MSI, DHCP, 137 Mbit/s.
-- MacSource=1 (chip) y MacChipMatchesAcpi=0: el chip da el marcador 00:10:18:00:00:00 y la MAC de Apple solo llega por ACPI (LAN0.MAC0/MAC1). Corregido en Glass (`BcmChooseMac`: primero ACPI, luego chip, luego LAA), en el parche 0004.
+- MacSource=1 (chip) y MacChipMatchesAcpi=0: el chip da el marcador <MAC> y la MAC de Apple solo llega por ACPI (LAN0.MAC0/MAC1). Corregido en Glass (`BcmChooseMac`: primero ACPI, luego chip, luego LAA), en el parche 0004.
 - m7e pasa a ser la base: `windows-siempre.base.env`, que el vigilante carga siempre. `windows-siempre.env` queda solo para pruebas encima de la base; si una prueba falla, se vuelve a m7e y no a m7c.
 
 **Reinicio de las 16:58 (intento 3):** Windows registra Kernel-Power 41 + 6008 sin evento 1074, y el portátil no vio SYSTEM_RESET ni bugcheck. Fue un corte (botón o físico) o un reset del SoC; el driver no estaba cargado.

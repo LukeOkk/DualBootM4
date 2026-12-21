@@ -1,0 +1,37 @@
+--- /home/deck/dualbootm4-build/work/DualBootM4/hdmi-stage/proxy-adopt/aura/hv/__init__.py.antes-1080p	2026-12-21 11:23:23.109510261 -0300
++++ /home/deck/dualbootm4-build/work/DualBootM4/hdmi-stage/proxy-adopt/aura/hv/__init__.py	2026-12-21 11:23:23.132184720 -0300
+@@ -2692,14 +2692,27 @@
+         ranges = list(struct.iter_unpack("<QQ", raw))
+         # Restrict the M4 pilot to the observed private session pool, the boot
+         # framebuffer and the two DART table areas. No guest or NWH2 memory.
+-        pool = start - 0x11a44000
+-        expected = [(pool + off, 0x8000 if off == 0x58000 else 0x4000)
+-                    for off in (0,0x8000,0x10000,0x18000,0x30000,0x48000,0x58000,0x74000)]
+-        expected += [(0x103dfa50000,0xe70000),(0x103ffe8c000,0xc000),(0x103ffebc000,0x4000)]
+-        if sorted(ranges) != expected:
++        # Two layouts measured on J773g, both exact (anything else is refused):
++        #  - 2560x1440 boot framebuffer (monitor in its 4K mode; every boot since 20-dic);
++        #  - 1920x1080 boot framebuffer (MSI dual-mode monitor in its 1080p mode; boot
++        #    20261221T022214Z: 6 DART table pages, RAM 0x100223ec000..0x103e08a0000).
++        #    Approved by the user on 21-dic-2026.
++        layouts = (
++            (0x11a44000, (0,0x8000,0x10000,0x18000,0x30000,0x48000,0x58000,0x74000), 0x78000,
++             0x103dfa50000, 0xe70000),
++            (0x1140c000, (0,0x8000,0x10000,0x18000,0x30000,0x48000,0x58000), 0x60000,
++             0x103e5300000, 0x854000),
++        )
++        for delta, offs, pool_len, fb, fb_len in layouts:
++            pool = start - delta
++            expected = [(pool + off, 0x8000 if off == 0x58000 else 0x4000) for off in offs]
++            expected += [(fb,fb_len),(0x103ffe8c000,0xc000),(0x103ffebc000,0x4000)]
++            if sorted(ranges) == expected:
++                break
++        else:
+             raise ValueError("HDMI session layout differs from measured J773g")
+-        allowed = [(pool,pool+0x78000),
+-                   (0x103dfa50000,0x103e08c0000),
++        allowed = [(pool,pool+pool_len),
++                   (fb,fb+fb_len),
+                    (0x103ffe8c000,0x103ffe98000),(0x103ffebc000,0x103ffec0000)]
+         prev = 0
+         for pa, length in sorted(ranges):

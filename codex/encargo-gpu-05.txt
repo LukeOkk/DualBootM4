@@ -1,0 +1,40 @@
+Encargo gpu-05. Responde en español. Trabaja SOLO dentro de tu carpeta (codex/gpu-05). Sin red, sin hardware. Solo lectura del código; si escribes pruebas, déjalas en gpu-05/pruebas/.
+
+Contexto: es la continuación de gpu-03 y gpu-04 (copias en gpu-05/INFORME-gpu-03.md y INFORME-gpu-04.md). Las fuentes son las mismas (gpu-05/glass, gpu-05/mu).
+
+Lo nuevo: **después de la sesión 2 el Mac se colgó.** Cronología, en UTC del 16-dic:
+- 22:48:2x: el hipervisor enciende el GFX en su pausa (TVM=1, PS 0x0F0023FF) y lo deja encendido (KEEP). La identidad B0 está comprobada y admit_cold limpio. Windows ya arrancado.
+- ~22:48:50: en Windows, AgxwBootArm con StopAfter 6, Flags 0, y pnputil /restart-device de GPU0.
+  - Trace correcta: stage=stopped_at=6, status 0, identidad 0x0a021100/0x0011010a, máscara 0x3ff, 10 núcleos, pstate 0, ASC 0/0.
+  - stage_us 2, 131506, 131508, 131511, 131801, 139654 (gpu-05/gpu-sesion2-armar.txt).
+  - El KMD devuelve STATUS_DEVICE_NOT_READY y GPU0 queda con código 43.
+- 22:48:53: llega un mensaje del Claude de Windows. ~22:49:10: una consulta por SSH a Windows responde.
+- 22:49:03: el hipervisor atiende con normalidad una pausa del lanzador (cebado del WDT n=6).
+- **22:49:15 (HV 224,17 s): última salida del hipervisor**, cortada a mitad de un bloque de estado periódico (gpu-05/sesion2-final-hv.txt, al final).
+  - Desde ahí, ninguna respuesta (gpu-05/sesion2-vigil.txt: unanswered con 69 reenvíos).
+  - Sin corte de USB antes del silencio. El WDT del Mac lo reinició hacia las 22:52.
+- Comparación: en la sesión 1 (StopAfter 3, misma KEEP, sin escrituras AXI) el sistema siguió 8 min sin problemas hasta un reinicio limpio pedido por nosotros. En la sesión 1 el hipervisor también leyó registros SGX (identidad) con el GFX encendido, sin problema.
+
+Preguntas (con fichero:línea):
+1. Qué queda en hardware y en Windows al acabar la sonda con StopAfter 6: GFX encendido, GFXCAXI2AF +0x104/+0x108 con bit 0, ASC parado, tablas privadas, mapeos retenidos…
+   - ¿El KMD hace algo después del NOT_READY? ¿Hay IRP_MN_REMOVE/STOP, EvtDeviceReleaseHardware/D0Exit, unmaps, temporizadores, DPC, work items o un ISR/conexión de interrupción?
+   - ¿Alguno toca MMIO de SGX, ASC, PMGR o TVM, o deja una interrupción de la GPU sin atender (nivel, sin ISR)?
+2. Qué significan, según el código y sus comentarios, los bits de GFXCAXI2AF +0x104/+0x108. ¿Qué espera el código que pase después (que arranque el firmware enseguida)? ¿Hay alguna razón documentada para que el puente AXI→AF activo, con el ASC parado y sin UAT publicada, provoque transacciones o un bloqueo del fabric?
+3. El silencio total del hipervisor a mitad de una línea apunta a un CPU colgado en un acceso al bus o a un bloqueo del SoC. ¿Qué mecanismos plausibles hay?
+   - GPU activa sin firmware que genera tráfico;
+   - gestión de energía del GFX;
+   - interrupción en tormenta;
+   - otro.
+   - Ordénalos y di qué evidencia los distinguiría.
+4. Diseña experimentos para separar las causas con el mínimo riesgo, uno por arranque:
+   - (A) StopAfter 3 y GFX encendido 30 min, para ver si hay cuelgue espontáneo;
+   - (B) el hipervisor repite en su pausa solo las dos escrituras de IDENTITY (o una sola) y se queda observando, con la posibilidad de deshacerlas (AND ~1) si existe;
+   - (C) StopAfter 4 sin GRAPH;
+   - (D) lo que propongas.
+   - Para cada uno: qué escribir, qué leer, cuánto esperar y cómo deshacer.
+   - ¿Es seguro deshacer el bit 0 o apagar el GFX (PS=0x0F0020F0, TVM=0) después de IDENTITY con el ASC parado?
+5. ¿Debería el KMD (o el hipervisor) dejar el GFX apagado o el puente AXI desactivado cuando la sonda se detiene antes de RUN? Propón el cambio mínimo en Glass, si procede, con pruebas de host.
+6. ¿Cambia esto tu plan de gpu-04 para las sesiones 3 y 4?
+No inventes valores del T8132: usa los del código o los medidos y marca lo que falte.
+
+Entrega: INFORME-gpu-05.md (respuestas 1–6 con fichero:línea) y las pruebas en gpu-05/pruebas/. Resumen final de 25 líneas como respuesta.

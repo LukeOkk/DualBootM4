@@ -1,0 +1,11 @@
+**Entrega completada.**
+
+- [INFORME-typec-01.md](INFORME-typec-01.md) — conclusiones, referencias fichero:línea, riesgos y plan de prueba.
+- [propuesta/hpm3.patch](propuesta/hpm3.patch) — sondeo desde EL2, limitado a hpm3, con modos de observación y actuación.
+- [Pruebas Python](pruebas/test_hpm3.py) y [simulador C](pruebas/hpm3_host.c).
+
+**Hallazgo principal:** la copia de `src/` carece del comando `USBw` documentado en el binario 0012. El parche reconstruye su envío de arranque. La pérdida de la ruta tras desconectar sigue siendo una hipótesis pendiente de validación física.
+
+**Verificación:** seis pruebas superadas, una omitida por falta de compilador C. Aplicación y reversión del diff verificadas byte a byte.
+
+Sin red, sin hardware y sin modificar `src/` ni `tests-python/`.

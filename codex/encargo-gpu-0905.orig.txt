@@ -1,0 +1,13 @@
+Encargo gpu-0905: siguiente paso NATIVO de la GPU del Mac mini M4 (J773g, T8132, G16G, 10 núcleos) tras READY. SOLO EN HOST.
+
+Hecho hoy en el Mac: la sonda 0.1.904 (motor core/agxw_g16_boot.{c,h} en drivers/AppleAgxWddm, INX AppleAgxWddmJ773gProbe.inx, Flags 0x12) llegó a la etapa 15 READY sin SError: ./ref/e15-20261218-salida.txt. Tras cada sesión el firmware queda vivo y SIN DRENAR (un arranque se colgó a los ~35 min), así que reiniciamos justo después. ./glass = base 66850bab + 0.1.904 (sin commits). Lee ./ref/INFORME-gpu-0904.md, ./ref/diseno-sonda-0.1.904.md §10 y ./ref/kmd.md §4 y §7 (mapa del driver de producción: no puede arrancar en J773g y su motor g15 contradice lo medido; la ruta recomendada es extender el motor G16).
+
+Objetivo 0.1.905 (DriverVer 12/18/2026,0.1.905.0), detrás de un flag nuevo y StopAfter 16+ (etapas nuevas), cada una con traza:
+1. Drenado continuo de anillos y buzón tras READY mientras dure la sesión (como Orphan::drain de la referencia), y un modo «quedar vivo»: la sonda sigue drenando en un hilo/DPC del KMD hasta el apagado, en vez de dejar el firmware sin atender. Solo DRAM y buzón.
+2. Primer devctl inocuo (NOP 0x19) tras READY con set_generation dentro de while_powered, como la referencia (boot.rs:594-597); verificar la respuesta.
+3. Lectura del crashlog si existe.
+4. Primer trabajo de cómputo trivial (el más simple que permita la referencia: p. ej. un barrier/fence o una escritura a un buffer retenido) por el canal de cómputo, armado de un solo uso, con verificación del resultado en memoria y del evento de finalización. Si falta especificación para T8132 (formatos, UAT de usuario, contextos), NO la inventes: deja la etapa preparada, la prueba que lo detecte y el contrato que falta documentado.
+Reglas: etapas 1-15 con Flags 0x12 idénticas byte a byte a 0.1.904 (compara accesos simulados); sin escrituras persistentes ni firmware; todo valor T8132 de ADT/26B123/traza medida, nunca de otro SoC.
+5. Pruebas de host (sim, KMD, controles negativos, ASan) y copias actualizadas en ./salida/ de gpu-sesion-g16.ps1 y gpu-decodificar.py (de ./ref) que admitan las etapas nuevas solo con 0.1.905.0.
+6. ./INFORME-gpu-0905.md (español) con archivos, pruebas, riesgos por etapa y el orden de prueba en el Mac; ./gpu-0905.diff (contra 66850bab, incluyendo 0.1.904). Escribe informe y diff tras CADA tarea por si te cortan.
+Compilador: /tmp/claude-1000/s/364554157834/scratchpad/ccw/cc. Temporales en ./tmp y bórralos. Solo host: nada de ssh, Mac ni Windows; sin commits; no leas ~/dualbootm4-runner/config.json ni ~/dualbootm4-build/.mac-token ni datos personales.

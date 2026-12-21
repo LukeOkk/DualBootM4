@@ -1,0 +1,28 @@
+Entregada **0013g — DriverVer 0.2.13.8**.
+
+Encontré un defecto en el anillo AFK compartido por `cin`, `cout` y `spkr`. Al volver al principio del anillo, el escritor omitía la cabecera que permite al AOP localizar el siguiente mensaje. El defecto también existe en 0013e.
+
+Con la geometría simulada, el código original reproduce exactamente el fallo en la petición 111, con 115 llamadas EPIC, cinco timeouts, siete arranques y `0x202`. La geometría real todavía requiere confirmación en el Mac.
+
+**Resultados de las pruebas de host**
+
+| Prueba | Resultado |
+|---|---|
+| Secuencia original con pausa de 14 s | OK |
+| Secuencia de la adenda 1 | OK |
+| 72 aperturas y cierres de `cin` | OK |
+| 72 aperturas y cierres de `cout` | OK |
+| 72 alternando `cin`, `cout` y `spkr` | OK |
+| Recuperación del jack tras fallos inducidos del altavoz | OK |
+| Suite existente, ASan y UBSan | OK |
+
+Se mantienen las protecciones del altavoz y la prohibición de re-RUN. Añadí telemetría `T8132Epic` y sustituí WASAPI por WinMM en el autotest.
+
+**Entregables**
+
+- [Árbol 0013g](propuesta-g/arbol/)
+- [Parche contra 0013f](propuesta-g/0013g.diff)
+- [Autotest WinMM](propuesta-g/speaker-selftest.ps1)
+- [Informe actualizado](INFORME-altavoz-01.md)
+
+El parche reconstruye exactamente el árbol entregado. Quedan pendientes la compilación con WDK real y las pruebas en Windows ARM64. La recuperación ante fallos transitorios está probada en simulación. Si el firmware deja permanentemente de responder, el driver no puede garantizar la recuperación del jack sin reiniciar.

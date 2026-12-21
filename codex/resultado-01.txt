@@ -1,0 +1,12 @@
+Preparé los cuatro archivos en `propuestas/`.
+
+- [01-mu-winboot.patch](./01-mu-winboot.patch) — Intenta primero la ESP indicada en `/chosen`, conserva Boot00FE como respaldo y mantiene la retirada de ANS0.
+- [02-aura-hdmi.patch](./02-aura-hdmi.patch) — Comprueba PMGR antes de leer el PHY, omite accesos inseguros y guarda JSON parciales en ambas herramientas.
+- [03-runner-probe-hung.patch](./03-runner-probe-hung.patch) — Clasifica cuelgues mediante NOP, espera la recuperación, limita a un reintento y corrige el resumen.
+- [LEEME.md](./LEEME.md) — Evidencias con archivo y línea, justificación técnica, riesgos y pruebas sin discos de producción.
+
+**Validación:** los tres diffs pasan `git apply --check` y los Python resultantes superan el análisis sintáctico. Sin compilación ni pruebas físicas.
+
+**Dudas principales:** comportamiento exacto del BDS, enumeración USB del Corsair, alimentación real del PHY y tiempos de recuperación del watchdog.
+
+No modifiqué las fuentes originales ni hice commits.

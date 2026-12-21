@@ -1,0 +1,7 @@
+Limpieza completada. **22 archivos con cambios** (21 modificados y 1 nuevo), **+842 / −334 líneas**. Otros 15 quedaron idénticos a la base.
+
+Entregados `mesa/`, `limpio.diff` e `INFORME.md`.
+
+**DUDAS:** conservé dos dependencias externas de Meson, la ruta local del contrato WDDM y el script `order_spirv.py`.
+
+El parche reproduce exactamente el árbol limpio. Las 13 coincidencias del `grep` son heredadas de la base. Comprobaciones estáticas superadas, sin red ni compilación.

@@ -1,0 +1,3 @@
+foreach ($r in 'C:\msys64','C:\Users\<usuario>\dbm-windows\toolchain\msys64') { foreach ($e in 'clang64','mingw64','ucrt64','clangarm64') { if (Test-Path "$r\$e\bin") { "$r\$e " + (Get-ChildItem "$r\$e\bin\*.exe" -EA 0).Count + ' exes; zstd=' + (Test-Path "$r\$e\lib\libzstd.a") + ' expat=' + (Test-Path "$r\$e\lib\libexpat.a") + ' llvm=' + (Test-Path "$r\$e\lib\libLLVM*.dll.a") } } }
+Get-Content C:\Users\<usuario>\dbm-windows\mesa-out-g16-d3d\meson-logs\meson-log.txt -TotalCount 12 | select -Skip 1
+Select-String -Path C:\Users\<usuario>\dbm-windows\mesa-out-g16-d3d\meson-info\intro-buildoptions.json -Pattern '"name": "llvm"' -EA 0 | select -First 1 | % { $_.Line.Substring(0,80) }

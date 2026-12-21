@@ -1,0 +1,49 @@
+{
+  "schema": "aura.windows.boot.v1",
+  "name": "20261216-r3-integrado-mu-por-chainload",
+  "target": {
+    "chip_id": "0x8132",
+    "model": "Mac16,10"
+  },
+  "mu": {
+    "path": "/home/deck/dualbootm4-tareas/t06/r3-integrado/MACMINI2024_EFI-r3-integrado.fd",
+    "sha256": "b8794c8d45fdea254ef5987102e70ae5847a4bdb1bc97e5e463290e3ca9b2a57",
+    "entry_offset": "0x0"
+  },
+  "append": [],
+  "framebuffer": "native",
+  "usb": "j773g-v1",
+  "serial": "cdc",
+  "bootlog": {
+    "esp_partition_uuid": "<UUID-J773GESP>"
+  },
+  "reserved_memory": [
+    {
+      "name": "mu-boot-handoff",
+      "base": "0x10220000000",
+      "size": "0x404000"
+    },
+    {
+      "name": "mu-uefi-workspace",
+      "from_ram_top": "0x8000000",
+      "size": "0x8000000"
+    },
+    {
+      "name": "usb4-dart-identity",
+      "base": "0x10210000000",
+      "size": "0x1000000"
+    }
+  ],
+  "typec": "usb2:drd3",
+  "winboot": [
+    "windows-esp=<UUID-ESP-CORSAIR>",
+    "windows-esp-wait-ms=30000",
+    "internal-ssd=hidden",
+    "usb-rear=typec",
+    "hub-flash-oe=high",
+    "hub-wait-ms=5000",
+    "usb3-front=report"
+  ],
+  "pcie": "j773g-v1",
+  "wireless": "j773g-v1"
+}

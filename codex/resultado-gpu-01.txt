@@ -1,0 +1,40 @@
+1. **Informe terminado:** [informe-gpu-01.md](./informe-gpu-01.md).
+2. Incluye 149 referencias a fichero y línea de 76 archivos.
+3. **Recomiendo empezar por la pantalla, opción (a).**
+4. Mantendría intacto el HDMI actual mientras se valida el controlador indirecto.
+5. **Pantalla actual**
+6. Windows utiliza el framebuffer heredado mediante Microsoft Basic Display.
+7. Mu publica un único modo GOP en `SimpleFbDxe.c:82-108`.
+8. Aura conserva la pantalla activa en `src/display.c:1336-1344`.
+9. Los 2560×1440 a 120 Hz proceden del estado que comunicás.
+10. El EDID sintético de Mu no confirma ni programa esos 120 Hz.
+11. **Controladores de pantalla**
+12. AppleDisplay es un KMDOD para otras plataformas, sin perfil HDMI T8132.
+13. Instalar su perfil T6020 podría afectar WDT, PMGR y GPIO.
+14. AppleDcp aporta las bibliotecas de protocolos y transporte.
+15. AppleDisplayExt sí contiene una ruta J773g específica para `AURA8182`.
+16. Utiliza dcpext0, dispext0, LPDPTX y el conversor HDMI PS190.
+17. AppleDisplayExtIdd proporciona el monitor indirecto mediante IddCx.
+18. Detecté una probable espera circular entre `HPD_HIGH` y `STREAMING`.
+19. Referencias principales en `AppleDisplayExt.c:2411-2419` y `AppleDisplayExtIdd.c:722-751`.
+20. Un segundo monitor requiere otra ruta física y lógica independiente.
+21. **GPU y aceleración**
+22. AppleAgxGpu está especializado en T6020/G14X y carece de integración WDDM.
+23. AppleGpu es una validación portátil de host para T6020/G14S.
+24. AppleAgxWddm ya incorpora el perfil 5 para J773g/G16G.
+25. Su paquete G16B es una sonda que termina deliberadamente sin publicar adaptador.
+26. Mu implementa GPU0 en `AuraJ773gGpuDevice.c:584-705`.
+27. El contrato comprende nueve recursos de memoria y propiedades `_DSD`.
+28. Aura proporciona la marca `aura,windows-gpu-j773g-v1` mediante proxy.
+29. El firmware previsto es G16G 26B123 build b000, con RTKit v12.
+30. Faltan los cuatro valores CLPC reales y validar la frecuencia de muestreo.
+31. **Evidencia de hardware**
+32. El 13/12 se registraron 111/111 casos simulados de arranque G16.
+33. El 14/12, h1 dejó la pantalla negra tras iniciar G16B desarmado.
+34. El 14/12, h2 no consiguió cargar AppleDisplayExt r2.
+35. El 15/12 se comprobó la corrección de carga en QEMU únicamente.
+36. **Plan:** comenzar con una sonda de metadatos sin acceso al hardware.
+37. Validar los contratos Mu–Glass y el catálogo HDMI mediante simulación.
+38. Resolver el anuncio del monitor y comprobar presentación y recuperación en RAM.
+39. Posponer ASC, UAT y aceleración hasta disponer de evidencia suficiente.
+40. Auditoría exclusivamente local, sin red, hardware, cambios en los árboles ni copias de firmware.

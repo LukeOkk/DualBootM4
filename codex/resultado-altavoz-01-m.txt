@@ -1,0 +1,13 @@
+**0013m entregada, DriverVer 0.2.13.15.**
+
+- [Árbol completo](propuesta-m/arbol/)
+- [Parche incremental contra 0013l](propuesta-m/0013m.diff)
+- [Informe actualizado](INFORME-altavoz-01.md)
+
+Implementé la instrumentación del corte y la recuperación de LEASE, DMA por temporización y POLL, con desconexión de 1,5 segundos y un máximo de tres recuperaciones en diez minutos. Los fallos de hardware y seguridad siguen siendo pegajosos.
+
+**Verificación superada** con `cc`, `clang`, ASan y UBSan. Pasaron ambas series de 200 ciclos. El control negativo reproduce el LEASE pegajoso de 0013l tras 64 informes y 300 ms sin DPC. El parche reproduce exactamente el árbol entregado.
+
+Corregí dos carreras posteriores al corte. La causa del LEASE observado en el Mac sigue abierta. Los siete campos nuevos de `T8132Epic` permitirán distinguir las hipótesis.
+
+**Pendiente de validación real:** compilación completa con WDK, KMDF 1.33 y ACX 1.1, y prueba en el Mac. La comprobación ARM64 con `/W4 /WX` utilizó cabeceras simuladas.

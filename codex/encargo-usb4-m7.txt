@@ -1,0 +1,48 @@
+CONTEXTO DE ESTA COPIA (portátil Linux del usuario, no el Mac). Sin red, sin hardware (no abras puertos serie ni ejecutes nada contra el Mac), sin sudo, sin commits.
+- Árbol del proyecto: /home/deck/dualbootm4-build/work/DualBootM4 (aura, mu, Glass). SOLO LECTURA, salvo que copies lo que necesites a tu directorio.
+- Tu directorio de trabajo y ÚNICO sitio donde escribir: /home/deck/dualbootm4-tareas/codex/usb4-m7.
+- Linux de referencia: /home/deck/src/aurora-linux (GPL-2.0-only en drivers/pci/controller/pcie-apple*.c, drivers/irqchip, drivers/iommu: SOLO HECHOS; DTS t8132-* MIT).
+- ADT real filtrado: /home/deck/dualbootm4-tareas/codex/datos-usb4-adt.json. Pruebas Python: PYTHONPATH=/home/deck/dualbootm4-tareas/pytest-lib /home/deck/dualbootm4-kit/.venv/bin/python -m pytest <archivo>. iasl en /home/deck/dualbootm4-build/opt (busca el binario). LLVM AArch64: /home/deck/dualbootm4-build/opt/llvm-23.1.7/bin.
+
+Eres ingeniero de firmware. Proyecto DualBootM4: Windows 11 ARM64 nativo en un Mac mini M4 (J773g, T8132) con aura (proxy + hipervisor), Mu (UEFI) y Glass (drivers Windows).
+
+ESTADO MEDIDO (15-dic-2026): HITO M6 CONSEGUIDO. Con el túnel USB4/PCIe del trasero 1 levantado por aura (acio0 → apciec0; bus 00:00.0 106b:1017 root port → 01:00.0/02:00.0 switch ASM 1b21:2463 → 03:00.0 NVMe Corsair 1987:5018, BAR0 PCI 0x00100000 = CPU 0xa00100000, 16 KB) y el DART dart-apciec0 en identidad IOVA = PA para el SID 1 (RID2SID port0+0x828 = 0x80010300), Mu (driver nuevo mu/Silicon/Apple/AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe + NvmExpressDxe) arranca bootmgfw y winload desde el Corsair; el kernel arranca (AIC, 10 núcleos) y cae en **bugcheck 0x7B (ffff8a046a808920, ffffffffc0000034, 0, 1)**: Windows no tiene en ACPI ningún bus PCI donde esté su disco de arranque. Detalle: /home/deck/dualbootm4-runner/local/20261215-r3-windows-04/HALLAZGOS.md (entradas del 15-dic 11:17Z-13:28Z). Scripts que funcionan: /home/deck/dualbootm4-tareas/t06/usb4/*.py y usb4_m6.sh, usb4_m6_lanzar.py, perfil-m6.json.
+
+OBJETIVO = hito M7: que el Windows instalado en el Corsair arranque con stornvme sobre apciec0 (segmento PCI propio), sin tocar nada del bus PCI0 actual (apcie: Wi-Fi/LAN).
+
+LO QUE YA EXISTE Y DEBES REUTILIZAR/IMITAR (léelo):
+- Mu: Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gPciPublisher.c (SSDT "J773GPCI" con \_SB.PCI0, MCFG, _DSM, registro de aura en /chosen con CRC; núcleo portable probado en Tests/test_j773g_pcie_contract.py con iasl).
+- aura (proxyclient, Python): aura/windows_pcie_t8132.py (EcamFilter: el ECAM de Apple no tolera accesos a dispositivos ausentes; el HV filtra y contesta todo unos), aura/t8132_pcie.py (registro), aura/windows.py y aura/hv/__init__.py (cómo se monta el ADT del invitado y los ganchos).
+- Glass: targets/j773g/windows/MU-CONTRACT.md (§3: PCIe y MSI; AicHal registra el banco AIC 1506..1601 con doorbell 0xfffff000 y data base 0; MSI-X oculto), drivers de la HAL AIC.
+- Datos ADT de apciec0 (reales): reg[0] ECAM 0x1c50000000 (256 MB), bus-range 0..128 (prop 0x8000000000), ranges: 64-bit pref PCI 0x800000000 -> CPU 0x800000000 (8 GB); 32-bit PCI 0x00100000 -> CPU 0xa00100000 (0x3ff00000); 32-bit pref PCI 0x40000000 -> CPU 0xa40000000 (1 GB); msi-vector-offset 1506, #msi-vectors 512, msi-address 0xfffff000, msi-parent-controller 187 (AIC); pcic0-bridge: msi-vector-base 96, #msi-vectors 32, function-dart_force_active, PCI-Thunderbolt; interrupts [1267, 1270, 1271, 1272, 1273]; port0 reg[2] 0x404020000 (MSIMAP en port0+0x3800.., ver Linux pcie-apple).
+
+ENTREGA en /home/deck/dualbootm4-tareas/codex/usb4-m7 (parches que pasen `git apply --check` sobre copias de cada repo, más pruebas de host):
+1. Mu: publicación de \_SB.PCI1 (segmento 1, _BBN 0, _CCA 1, _CRS con buses y las ventanas anteriores con su traducción, _DSM func 5 = 0 para conservar la configuración de aura) y una segunda entrada MCFG (segmento 1, ECAM 0x1c50000000), SOLO si /chosen/aura,usb4-nvme-j773g-v1 es válido (formato en J773gUsb4NvmeDxe.c) — o un registro nuevo y mínimo si necesitas más datos; justifícalo. Extiende el núcleo portable y sus pruebas con iasl.
+2. aura (proxyclient Python, el camino de prueba de hoy): EcamFilter para el ECAM de apciec0 (dispositivos presentes: los del escaneo de usb4_p8_pcie.py), configuración de MSI del port0 (MSIMAP) hacia las líneas AIC que correspondan, y lo que haga falta en el lanzador para pasar al invitado ese estado (gancho como en usb4_m6_lanzar.py). Sin tocar apcie.
+3. Glass: lo mínimo para que la HAL AIC acepte las MSI de apciec0 (banco/líneas, data base) si hace falta; si basta con INTx o con que stornvme use MSI de un solo vector, dilo con referencias.
+4. Pruebas de host para todo (AML recompilado con iasl, EcamFilter con proxy falso, mapa MSI) con salidas literales. INFORME.md: qué falta, riesgos (SError por ECAM, interrupciones perdidas, DART), y orden de prueba en el Mac con menor riesgo usando usb4_m6.sh como base. Resumen final de 15 líneas.
+
+DATO MEDIDO 15-dic 13:32Z (usb4_p11_ecam.py, tras el paso 8): el ECAM de apciec0 TOLERA accesos a lo ausente: 03:00.1, 03:00.7,
+02:01.0, 01:00.1, 00:00.1, 03:01.0, 01:01.0, 00:01.0, 00:1f.0, 04:00.0 y 80:00.0 leen 0xffffffff en ~1,3 ms, sin SError ni cuelgue.
+Así que el punto 2 NO necesita EcamFilter para lecturas de config (a diferencia de apcie/PCI0); confírmalo con Linux y céntrate
+en ACPI (PCI1 + MCFG) y en las MSI. Si alguna escritura de config a lo ausente pudiera ser peligrosa, dilo.
+
+ACTUALIZACIÓN 15-dic 13:55Z (léela antes de empezar; cambia prioridades):
+- M5 YA ESTÁ HECHO (por otra sesión tuya): /home/deck/dualbootm4-tareas/codex/usb4-m5 (0001-aura-j773g-usb4-tunnel.patch + INFORME.md).
+  El servicio C src/j773g_usb4.c ya programa RID2SID, MSIMAP (256 entradas, 32 vectores desde 0x60) y la identidad del DART, y
+  publica U4NV. Construye SOBRE ese parche (aplícalo en tu copia de aura antes del tuyo); NO rehagas nada de él. El punto 2
+  (aura) queda reducido a lo que falte para M7 tras ese parche, si falta algo.
+- PRIORIDAD 0 (riesgo real detectado en M5 INFORME §«DART y vida útil»): la reserva de las tablas de identidad (16 MiB en
+  0x10210000000) NO llega a Mu como memoria reservada: con el lanzamiento por proxy (perfil reserved_memory) Mu y luego Windows
+  pueden usar esa RAM, y cuando stornvme haga DMA por el DART con tablas pisadas corrompería memoria. Diseña y entrega la reserva
+  en PEI (MemoryInitPeiLib / PrePi de Mu: EfiReservedMemoryType o equivalente que Windows respete) a partir de un dato que aura
+  publique (campo nuevo en un U4NV v2 o propiedad /chosen aparte, con CRC; justifica), y el productor en aura (C y el lanzador
+  Python usb4_m6_lanzar.py). Así el standalone tampoco necesita recortar la RAM del invitado a 7,7 GiB.
+- Interrupciones: el invitado maneja el AIC de forma nativa («windows-native-aic»); las MSI de apciec0 deberían llegar como AIC
+  1602..1633 (1506 + 96, 32 vectores; el banco de PCI0 es 1506..1601). Comprueba en Glass (AicHal/MU-CONTRACT §3) y en la tabla
+  MADT/IORT/_DSD que publique Mu qué hace falta para que Windows asigne MSI de ese rango a stornvme en el segmento 1, y entrégalo.
+- Si te quedas sin cupo, prioriza en este orden: 0 (reserva) > 1 (PCI1+MCFG) > MSI > el resto, y deja INFORME.md con lo hecho.
+- Confirmado (proxyclient aura/windows.py 667-690, 1068, 1528-1533, 845-856): `reserved_memory` del perfil solo protege del montón
+  del proxy/HV (memory_reservation_preflight + _GuardedHeapProxy); NO llega a Mu. Alternativa a valorar frente al HOB en PEI: que
+  las tablas vivan por encima del techo de RAM que boot_args da al invitado (recortar mem_size 16 MiB y colocar las tablas
+  ahí, si Mu/T8132FamilyPkg deriva todo de boot_args), sin tocar Mu. Elige la opción más robusta y justifícala con referencias.

@@ -1,0 +1,2 @@
+$rs = @("C:\Program Files (x86)\Steam\dumps", "C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64", "C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive", "$env:LOCALAPPDATA\Temp")
+foreach ($r in $rs) { Get-ChildItem $r -Recurse -Include *.mdmp,*.dmp -EA 0 | ? { $_.LastWriteTime -gt (Get-Date).AddHours(-3) } | % { $_.FullName.Replace("C:\Program Files (x86)\Steam\","Steam\") + " " + $_.LastWriteTime.ToString("HH:mm:ss") + " " + $_.Length } }

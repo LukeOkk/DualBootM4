@@ -1,0 +1,16 @@
+[Unit]
+Description=DualBootM4: bucle de pruebas Mac mini M4 <-> Steam Deck (deck-runner)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/home/deck/dualbootm4-kit/.venv/bin/python /home/deck/dualbootm4-runner/deck-runner.py --config /home/deck/dualbootm4-runner/config.json run
+Restart=always
+RestartSec=15
+TimeoutStopSec=300
+KillMode=mixed
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

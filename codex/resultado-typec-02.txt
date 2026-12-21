@@ -1,0 +1,24 @@
+**Encargo typec-02 completado.** El árbol original `./aura` permanece intacto.
+
+### Entregables
+
+- [hpm3-0016.patch](propuesta/hpm3-0016.patch) — parche rebasado sobre 0016, con un único envío de arranque USBw y su resultado comunicado a EL2.
+- [lanzador.diff](propuesta/lanzador.diff) — propuesta del lanzador, sin aplicar.
+- [INFORME-typec-02.md](INFORME-typec-02.md) — cambios, riesgos y procedimiento exacto de ensayo.
+- [SHA256SUMS](SHA256SUMS) — sumas verificadas.
+
+| Binario | Modo | Avisos |
+|---|---|---:|
+| [build-hpm3-0/aura.bin](build-hpm3-0/aura.bin) | Sin macro | 0 |
+| [build-hpm3-1/aura.bin](build-hpm3-1/aura.bin) | Observar | 0 |
+| [build-hpm3-2/aura.bin](build-hpm3-2/aura.bin) | Actuar | 0 |
+
+Para alcanzar cero avisos separé las correcciones de los 35 avisos heredados en [avisos-0016.patch](propuesta/avisos-0016.patch), incluido en las tres compilaciones. Sin macro, únicamente difieren los 20 bytes del identificador GNU de enlace respecto a 0016 recompilado.
+
+**Validación:** 67 pruebas superadas, una omitida por requerir el ADT real. Los tres parches pasan la comprobación de aplicabilidad.
+
+### Riesgo bloqueante
+
+**No iniciar todavía el ensayo físico, ni siquiera en modo 1.** La página SPMI es compartida con hpm0 (SSD) y hpm1 (proxy). Aunque Aura prepara el túnel USB4 antes de entrar en el invitado, falta confirmar que Mu y Windows/Glass pueden prescindir de ese mapa. El informe detalla las condiciones necesarias para levantar el bloqueo.
+
+Todo el trabajo se realizó sin red y sin ejecutar nada contra hardware.

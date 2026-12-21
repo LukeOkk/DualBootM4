@@ -1,0 +1,16 @@
+Dejé el análisis completo en [INFORME.md](./INFORME.md), con seis candidatas ordenadas por probabilidad, referencias archivo:línea y el recorrido completo de un frame.
+
+**La principal sospecha es la retención de BO y señales en `hk_cmd_pending` bajo D3DKMT v6.** También encontré un desequilibrio de `GetDC` al recrear swapchains y una espera ausente antes de la copia GDI.
+
+Preparé cuatro parches independientes en `./parches/`:
+
+- [01 — Mitigación experimental del empaquetado v6](./parches/01-v6-sin-empaquetado.patch)
+- [02 — Espera de la copia GDI](./parches/02-gdi-espera-copia.patch)
+- [03 — Corrección de GetDC](./parches/03-gdi-un-dc.patch)
+- [04 — Instrumentación de memoria y sincronización](./parches/04-contadores.patch)
+
+Los cuatro pasan `git apply --check`. Recomiendo empezar por el 04 para identificar qué contador crece junto con la memoria privada.
+
+**Limitación:** el análisis estático no demuestra todavía qué asignación explica los 7 MB/s. No compilé el driver ni ejecuté CS2 en Windows.
+
+Las fuentes originales permanecen intactas. No hice commits.

@@ -1,0 +1,11 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D t;
+layout(std430, binding = 1) buffer O { uint o[]; };
+uint pk(vec4 v) { uvec4 u = uvec4(round(clamp(v, 0.0, 1.0) * 255.0)); return u.r | (u.g << 8) | (u.b << 16) | (u.a << 24); }
+void main() {
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   uint i = uint(p.y * 64 + p.x);
+   o[i * 2u] = pk(texelFetch(t, p, 0));
+   o[i * 2u + 1u] = pk(textureLod(t, (vec2(p) + 0.5) / 64.0, 0.0));
+}

@@ -1,0 +1,25 @@
+1. Entregado [INFORME-gpu-03.md](./INFORME-gpu-03.md) con las seis respuestas y referencias fichero:línea.
+2. **Recomiendo dejar GFX encendido desde el hipervisor para ambas sesiones.**
+3. Condicionarlo a la identidad medida, pstate 0 y ASC parado.
+4. POWER lee primero PS `0x380700250` y después TVM `0x380760800`.
+5. Con GFX encendido realiza dos lecturas y **ninguna escritura**.
+6. Esto se cumple incluso con `AgxwG16Flags=1`.
+7. Con GFX apagado y flags 0 devuelve `ERR_POWER=-3`.
+8. Con flags 1 escribe TVM `0x1` y después PS `0x0F00200F`.
+9. Cada transición dispone de 1000 µs, con sondeos cada 1 µs.
+10. Los 200 µs medidos caben en ambos presupuestos nominales.
+11. La máscara PS `0x10001F00` coincide con la indicada.
+12. Versión, counts y máscara de diez núcleos son compatibles.
+13. Mu y Glass coinciden en los nueve recursos y propiedades requeridas.
+14. GPU0 tiene un único HID `AURA8132`. `AURA773D` corresponde a la tabla de pantalla.
+15. Falta el analizador ACPI externo para certificar la interpretación binaria.
+16. **Sesión 1:** `AgxwG16StopAfter=3`, `AgxwG16Flags=0`.
+17. **Sesión 2:** `AgxwG16StopAfter=4`, `AgxwG16Flags=0`, tras reinicio completo.
+18. En ambas, StartMode y BootArm `0x47313642`, perfil 5 y TimebaseHz ausente.
+19. Exigir `result=0`, `failed_stage=0`, `text_match=1` y `stopped_at` igual al corte.
+20. IDENTITY escribe en `0x301000104` y `0x301000108` antes de verificar la identidad.
+21. GRAPH prepara tablas privadas. BOOTSTRAP publica la UAT y RUN inicia el ASC.
+22. El antecedente h1 impide garantizar la conservación del HDMI.
+23. El error PnP `STATUS_DEVICE_NOT_READY` es deliberado incluso con éxito.
+24. Compilé el [arnés](./pruebas/power.c) con el Clang solicitado. Pasaron los 12 casos simulados.
+25. [Salida completa](./pruebas/salida.txt) verificada. Sin red, hardware ni modificaciones del código original.

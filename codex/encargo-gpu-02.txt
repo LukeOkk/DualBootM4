@@ -1,0 +1,17 @@
+Encargo gpu-02. Responde en español. Trabaja SOLO dentro de tu carpeta (codex/gpu-02). Sin red, sin hardware.
+
+Contexto: Windows 11 ARM64 en Mac mini M4 (J773g, T8132). Hoy la pantalla HDMI va con Microsoft Basic Display sobre el framebuffer heredado. Tu informe anterior (gpu-02/informe-gpu-01.md, léelo primero) recomendó como primer hito la ruta AppleDisplayExt + AppleDisplayExtIdd sobre DCP, probada solo en host.
+
+Tienes una copia de trabajo en gpu-02/glass (drivers/AppleDisplayExt, AppleDisplayExtIdd, AppleDcp, include, common) y la copia intacta en gpu-02/glass-base. Modifica solo gpu-02/glass.
+
+Objetivo: corregir en el código los tres problemas que señalaste en el informe (sección 3, «Tres problemas verificables»), con pruebas de host que los reproduzcan antes y los den por resueltos después:
+1. Espera circular HPD_HIGH ↔ STREAMING en J773g: el monitor debe anunciarse una vez desde HPD_HIGH con catálogo listo; SET_MODE al confirmar la ruta; presentación solo tras el primer intercambio de superficie; sin esperas indefinidas ni doble propietario; con rechazo/desconexión inyectados.
+2. Selección de placa: un HID J773g (AURA8182) con recursos incompletos se rechaza antes de cualquier mapeo; jamás cae en la ruta T8142.
+3. Catálogo/modo/recuperación: conservar la temporización exacta (119,88 ≠ 120), no ofrecer modos que no estén en el catálogo, y volver al framebuffer anterior si falla el primer intercambio; que los tamaños de buffer coincidan con lo que dicen las macros y los comentarios.
+Si para probarlo necesitas separar lógica pura (máquina de estados, selección de placa, filtro de modos) en un fichero «Core» compilable en host, hazlo con cambios mínimos y del mismo estilo que el resto de Glass. No inventes valores del T8132: usa solo los que ya están en el código/fixtures y márcalo si falta alguno.
+
+Entrega en tu carpeta:
+- gpu-02.diff (diff -ru glass-base glass);
+- INFORME-gpu-02.md: qué cambiaste y por qué (fichero:línea), cómo se reproduce cada problema en la prueba, resultados de las pruebas (comando y salida), riesgos que quedan para el primer arranque real y qué habría que observar;
+- las pruebas deben poder ejecutarse con el clang de /home/deck/dualbootm4-tareas/t06/glass-audio-t8132/bin (cc/clang, Linux x86_64) o con python3. Ejecútalas tú y pega la salida.
+Resumen final de 25 líneas como respuesta.

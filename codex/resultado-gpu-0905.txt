@@ -1,0 +1,19 @@
+Terminé **gpu-0905** exclusivamente en el host, sin commits ni acceso al Mac o Windows.
+
+- **16 DRAIN** — drenaje continuo y modo residente con hilo del KMD.
+- **17 NOP** — devctl `0x19` protegido por PPL, con verificación de generación y respuesta.
+- **18 CRASHLOG** — captura de 32 KiB con validación de sesión y SHA-256.
+- **19 COMPUTE** — preparada y bloqueada deliberadamente. El codificador 26B123 rechaza el contexto 0 y el CDM vacío. El informe documenta los contratos faltantes.
+
+**Pruebas superadas:** simulador 236/236, KMD 1732/1732, controles negativos 85/85, suite normal 41/41 y ASan+UBSan 40/40. Las etapas 1–15 con `0x12` conservaron sus accesos simulados byte por byte.
+
+**Entregables**
+
+- [INFORME-gpu-0905.md](./INFORME-gpu-0905.md)
+- [gpu-0905.diff](./gpu-0905.diff)
+- [gpu-sesion-g16.ps1](./salida/gpu-sesion-g16.ps1)
+- [gpu-decodificar.py](./salida/gpu-decodificar.py)
+
+Verifiqué la aplicación del parche contra `66850bab` y eliminé los temporales. Quedan sin validación física la nueva ruta WDM y el hilo residente. PowerShell se comprobó estáticamente y LeakSanitizer quedó limitado por el entorno.
+
+**Mantener el reinicio en frío inmediatamente después de exportar el `.reg`, incluso con el drenaje residente.**

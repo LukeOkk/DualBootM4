@@ -1,0 +1,29 @@
+Encargo gpu-03. Responde en español. Trabaja SOLO dentro de tu carpeta (codex/gpu-03). Sin red, sin hardware. Solo lectura del código: no hace falta parche; si escribes pruebas o un arnés, déjalos en gpu-03/pruebas/.
+
+Contexto: Windows 11 ARM64 en Mac mini M4 (J773g, SoC T8132, GPU G16G). Un hipervisor (m1n1/aura) arranca Windows; Mu (UEFI) publica el dispositivo ACPI GPU0 (HIDs AURA8132/AURA773D, marcador "aura,windows-gpu-j773g-v1"). En Windows está en el almacén el controlador de sondeo AppleAgxWddmJ773gProbe.inx (DriverVer 0.1.900.0, AgxwStartMode 0x47313642 = "G16B", perfil 5, StopAfter 3). Tu informe anterior (gpu-03/informe-gpu-01.md) es el inventario; léelo primero.
+
+Copias en tu carpeta (Glass r3 fec0f5e8, sin cambios en AppleAgxWddm):
+- gpu-03/glass/drivers/AppleAgxWddm (km/AppleAgxWddmG16Probe.c, core/agxw_*, AppleAgxWddmJ773gProbe.inx, tests…), gpu-03/glass/include, gpu-03/glass/common;
+- gpu-03/mu/AuraJ773gGpuDevice.c/.h (publicador GPU0: recursos y _DSD que recibe el controlador).
+
+Medido en el Mac real desde el hipervisor (16-dic, antes de arrancar Windows):
+- PS_GFX 0x380700250 (pmgr, psreg 2, psidx 10) y TVM_GFX 0x380760800.
+- En el traspaso: PS 0x0F002300, TVM 0 (GFX apagado).
+- Encendido: TVM=1 → bit 0 en 0,2 ms; PS=0x0F00200F → actual 0xF en 0,2 ms (PS leído 0x0F0023FF).
+- Con GFX encendido: version 0x0a021100, counts 0x0011010a, core_mask 0x3ff (10 núcleos), pstate 0, ASC CPU_CONTROL 0. Restaurado: PS=0x0F0020F0 → PS 0x0F002300, TVM 0.
+- SGX 0x300000000 (64 MiB), ASC 0x302600000.
+- Zonas sgx del ADT: gfx-handoff 0x103fff70000/0x4000, gpu-region 0x103fffb8000/0x4000, gfx-shared-l2-region 0x103fff74000/0x4000, gfx-shared-region 0x103fff78000/0x40000.
+- Bits PS (como Linux apple_pmgr): objetivo [3:0], actual [7:4], 8 WAS_PWRGATED, 9 WAS_CLKGATED, 10 DEV_DISABLE, 11, 12, 27:24 PS_AUTO, 28 AUTO_ENABLE, 31 RESET.
+
+Plan de la próxima prueba (sesión 1): el hipervisor enciende el GFX y lo DEJA encendido (PS 0x0F0023FF, TVM 1) si la identidad coincide con la de arriba; Windows arranca con GPU0 publicado; luego se pone AgxwBootArm=G16B y StopAfter 3 y se reinicia el dispositivo; se leen AgxwG16BootTrace/AgxwG16BootOutcome. Alternativa: no dejarlo encendido (PS 0x0F002300, TVM 0).
+
+Preguntas (responde con fichero:línea):
+1. Con StopAfter 3 (POWER), ¿qué lee y qué escribe el controlador en hardware, paso a paso (dirección, valor, orden, plazos), y con qué condiciones se niega? Hazlo para los dos estados iniciales: (a) GFX apagado (PS 0x0F002300, TVM 0) y (b) GFX ya encendido (PS 0x0F0023FF, TVM 1). ¿Funciona bien en ambos? ¿Vuelve a escribir PS/TVM si ya está encendido? ¿Hace falta algún flag (AgxwG16Flags, ALLOW_POWER_WRITES o similar) para que encienda? ¿Qué escribe en AgxwG16BootTrace/Outcome en cada caso?
+2. ¿Usa el controlador las mismas direcciones y la misma máscara de bits PS que las medidas (CLEAR_ON_SET 28,12,11,10,9,8; actual de solo lectura)? ¿Espera los mismos valores de identidad (version, counts, core_mask) que los medidos? Señala cualquier discrepancia con agxw_agx3_generated_g16g_26b123.h u otras constantes.
+3. ¿De dónde saca las direcciones (recursos ACPI de GPU0, _DSD o constantes)? Comprueba contra AuraJ773gGpuDevice.c que lo que publica Mu es lo que el controlador espera (número y orden de recursos, nombres de propiedades _DSD, tipos).
+4. Etapa 4 (IDENTITY) y siguientes (6 GRAPH, 0 READY): qué escribe cada una (p. ej. GFXCAXI2AF SGX+0x1000000+0x104/0x108 bit 0), con qué precondiciones, y qué riesgo tiene cada escritura para la pantalla HDMI (que hoy va por el framebuffer heredado, sin GPU). ¿Qué admisión hace sobre las cuatro zonas sgx de arriba (admit_cold)?
+5. Recomendación concreta: dejar el GFX encendido o no para la sesión 1, y los valores exactos de registro para la sesión 1 (StopAfter 3) y la sesión 2 (StopAfter 4). Qué observar en la traza para dar cada etapa por buena.
+6. Si el código lo permite sin cambios grandes, compila con el clang de /home/deck/dualbootm4-tareas/t06/glass-audio-t8132/bin (Linux x86_64) un arnés de host que ejecute la etapa POWER del núcleo con MMIO simulado para (a) y (b) y pega la salida. Si no es viable, explica por qué.
+No inventes valores del T8132: usa los de arriba o los del código y marca lo que falte.
+
+Entrega en tu carpeta: INFORME-gpu-03.md (respuestas 1–6 con fichero:línea) y, si las hay, las pruebas en gpu-03/pruebas/. Resumen final de 25 líneas como respuesta.

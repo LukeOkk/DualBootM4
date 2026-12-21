@@ -1,0 +1,22 @@
+**Sonda 0.1.904 implementada en host**, con las objeciones de revisión aplicadas. Las etapas 1–12 con Flags 0x12 conservan los accesos simulados **idénticos byte a byte** a 0.1.903.
+
+| Prueba | Resultado |
+|---|---:|
+| Simulador | 169/169 |
+| KMD | 1324/1324 |
+| Controles negativos | 67/67 detectados |
+| Batería normal | 41/41 |
+| ASan + UBSan | 40/40 |
+| Seguridad y formato | 3/3 |
+
+**Entregables**
+- [INFORME-gpu-0904.md](./INFORME-gpu-0904.md)
+- [gpu-0904.diff](./gpu-0904.diff), verificado sobre `66850bab` limpio.
+- [gpu-sesion-g16.ps1](./salida/gpu-sesion-g16.ps1)
+- [gpu-decodificar.py](./salida/gpu-decodificar.py)
+
+Limitaciones documentadas: faltaba el `.reg` original de e12, PowerShell se validó estáticamente y LeakSanitizer se desactivó por restricciones de `ptrace`.
+
+Sin acceso al Mac ni Windows, sin commits ni push. Temporales eliminados.
+
+**Próxima prueba en el Mac:** 13 → 14 → 15, Flags 18, exclusivamente con GPU0 en 0.1.904.0. Reiniciar en frío antes de cada sesión y **JUSTO DESPUÉS de exportar el `.reg`**. El firmware queda sin drenar.

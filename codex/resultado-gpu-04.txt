@@ -1,0 +1,25 @@
+1. **Entregado [INFORME-gpu-04.md](./INFORME-gpu-04.md)** con las seis respuestas y citas fichero:línea.
+2. Las [pruebas de host](./pruebas/) incluyen simulador, lector ampliado, mapas y resultados.
+3. Confirmé los éxitos reales de las sesiones 1 y 2 mediante sus capturas.
+4. GRAPH construyó 109 páginas, 160 hojas y 20 mapas MMIO en 7853 µs.
+5. **Sesión 3 recomendada con StopAfter=7 y Flags=0**, condicionada a disponer de recuperación independiente.
+6. BOOTSTRAP publica handoff, L2[0], raíz[2] y las dos palabras de TTBAT[0].
+7. El informe detalla todas las escrituras, anchuras, barreras y comprobaciones.
+8. `retained=1` indica publicación y conservación de recursos, sin reversión soportada en caliente.
+9. Si sobrevive intacta la DRAM, `admit_cold` rechazará TTBAT con `detail=0x100`.
+10. Si únicamente se limpia TTBAT, rechazará L2 con `detail=0x1000`.
+11. No está demostrado qué limpian SYSTEM_RESET, WDT, iBoot o m1n1.
+12. La sesión 3 debe incluir la comprobación del siguiente arranque y su readmisión.
+13. **Aplazaría la sesión 4** hasta verificar aislamiento DMA y recuperación del ASC.
+14. Cuando se cumplan esas condiciones, propondría StopAfter=8 y Flags=0.
+15. RUN solicita ejecución del ASC y espera la respuesta PPL durante un segundo nominal.
+16. El corte 8 no verifica la raíz posterior ni negocia RTKit.
+17. GRAPH expone 105 páginas de RAM del invitado y 50 páginas físicas MMIO distintas.
+18. Ningún mapa incluye las palabras conocidas PS_GFX o TVM_GFX.
+19. Quedan ocho intervalos externos a SGX cuyo propietario no puede determinarse localmente.
+20. El KMD deja el ASC potencialmente activo incluso cuando RUN falla.
+21. `STOP=4` solo actúa al completar READY y su parada carece de validación.
+22. `HOLD_POWER=2` no garantiza alimentación sostenida durante las etapas 7–8.
+23. No apagaría PS/TVM con ASC activo o sin confirmar el cese de DMA.
+24. Pasaron 12 simulaciones, tres comprobaciones de readmisión y la validación de 54 campos de Trace.
+25. Usé traducción limitada a Python por falta de compilador C, sin red, hardware ni modificaciones de Glass o Mu.

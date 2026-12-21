@@ -1,0 +1,10 @@
+[Unit]
+Description=DualBootM4: HDMI nativo permanente (rearma GPU y pantalla tras cada arranque de Windows)
+
+[Service]
+ExecStart=/home/deck/dualbootm4-tareas/t06/hdmi-auto.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

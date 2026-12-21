@@ -1,0 +1,19 @@
+Entregué el [**INFORME-hdmi-audio-01.md**](./INFORME-hdmi-audio-01.md) y todos los archivos de [propuesta/](./propuesta/).
+
+La ruta confirmada por el ADT es **DCPEXT0 → dp-audio1 → SIO, canal 0x66**. Recomiendo un driver independiente AppleDpAudio, con PCM estéreo a 48 kHz, 16/24 bits y volumen por software de Windows.
+
+### Entregables
+
+- [Protocolo T8132 y parámetros SIO decodificados](./propuesta/PROTOCOLO-T8132.md)
+- [Diseño del driver, ACPI, DART y traspaso RTKit](./propuesta/DISENO-driver-hdmi.md)
+- [Diff de aura, sin aplicar](./propuesta/aura-handoff.diff)
+- [Sonda Python](./propuesta/t8132_hdmi_audio_probe.py) y [guía de laboratorio](./propuesta/LABORATORIO.md)
+- [Núcleo C de AppleDpAudio y pruebas](./propuesta/AppleDpAudio/)
+
+**Verificación completada.** Pasaron 19 pruebas Python y ambas pruebas C. El diff supera `git apply --check`. También comprobé la generación de un objeto COFF ARM64 mediante las bibliotecas locales de Clang y LLVM, sin WDK ni sanitizadores.
+
+**Limitación crítica.** La fase B implementa la transacción de silencio y verifica los contadores, pero bloquea su ejecución física hasta disponer de un propietario RTKit exclusivo y confirmar las ABI de AV y del SIO de ventana alta. No se ha probado sobre el Mac. Inventar esos parámetros podría colgar el SoC o provocar la pérdida de imagen.
+
+El informe incluye el procedimiento de recuperación y una estimación condicionada de **21–44 días de ingeniería** para el prototipo funcional.
+
+Todo el trabajo se realizó sin red y conservando intactas las fuentes originales.

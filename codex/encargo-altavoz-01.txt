@@ -1,0 +1,46 @@
+ENCARGO altavoz-01 — Altavoz interno del Mac mini M4 (J773g, T8132) en Windows: fase 2 de AppleAopAudio
+
+Contexto (todo en este directorio, sin red):
+- arbol/ = Glass 0013e (driver AppleAopAudio 0.2.13.6, KMDF+ACX), instalado y funcionando para el jack
+  (cout/cin) en el Mac real. El altavoz está bloqueado en fase 1 (NTASI_T8132_SPKR_PHASE 0, SDZ abajo).
+  Diseño de la fase 2 ya escrito: arbol/drivers/AppleAopAudio/T8132-SPEAKER-GUARD.md (cadena, límites,
+  modelo térmico sin sense, fail-safe, puertas). Pruebas de host: cd arbol/drivers/AppleAopAudio &&
+  sh tests/run-host-tests.sh (usa clang del sistema; PATH puede necesitar arbol/../bin si existe).
+- ref/t8132_spkr_tone.py + ref/t8132_aop_audio.py: prueba C6 por proxy, VERIFICADA EN EL MAC el
+  17-dic-2026 09:39Z (ref/c6-transcript-20261217T0938Z.json): init del SN012776 por I2C3 0x38 (67
+  escrituras del init_script), attach 'spkr', 'pw1 ', ADMAC TX del spkr, 'pwrd' PWRD_OUTPUT, PWR_CTRL
+  ACTIVE, 1 s de 1 kHz, sin fallos definidos, SDZ abajo al final. OJO: el SN012776 mantiene latcheados
+  en ACTIVE bits que el TAS2764 (TI SLOS998A §8.9.73-78) marca Reserved: 0x4a=0x02 y 0x4b=0x19 en cada
+  lectura. Solo son fallo los bits definidos: LTCH_FAULT_MASK = {0x49:0xff, 0x4a:0x78, 0x4b:0xa0,
+  0x4f:0xff, 0x50:0xff, 0x51:0x07}. El resto se registra pero NO dispara.
+- ref/datos-altavoz-adt.json: nodos reales del ADT (i2c3, audio-speaker con speaker-config,
+  bop-config, amp-dcblocker-config, iboot-audio-volume; iop-audio-controller/audio-speaker con
+  dma-channels). Todo valor de T8132/J773g sale de aquí o del handoff; nunca de tablas de otro SoC.
+- El jack ya resolvió la cadena PMGR AUDIO_A→FR→P→BASE (T8132FabricOn en AppleAopT8132Rt.c, 0013e):
+  reutilízala para el spkr; y el patrón ADMAC_CONFIG/STOP protegido (Configured).
+
+Objetivo: driver 0.2.13.7 (árbol nuevo en propuesta/arbol, diff en propuesta/0013f.diff contra arbol/)
+que publique en Windows un endpoint de render "Altavoz interno" (48 kHz, estéreo de entrada → mono),
+con TODO el diseño de T8132-SPEAKER-GUARD.md: HPF 150 Hz, limitador -6 dBFS, rampas 20 ms, modelo térmico
+de dos cuerpos, vigilancia de latches cada 50 ms (con LTCH_FAULT_MASK), TEMP, lease 250 ms, fail-safe
+(mute + SHUTDOWN + SDZ abajo desde DPC) y endpoint "no disponible" hasta el siguiente arranque tras un fallo.
+Límites compilados: CHNL_0 <= min(speaker-config byte1, 15); techo DVC por defecto 60 (-30 dB), ajustable
+por registro SpeakerCeilingJ773g en [40..200] (nunca < 40). Volumen de Windows = volumen de software por
+encima del techo.
+Puertas: (1) binario fase 2; (2) en vez de _DSD de Mu (no disponible ahora), el usuario autorizó el
+17-dic-2026 usar un valor de registro SpeakerAllowRenderJ773g=1 — documenta la desviación; (3) registro
+SpeakerAudibleJ773g=1; (4) lease vivo. Sin ellas el altavoz sigue apagado (SDZ abajo) como hoy.
+Convivencia: jack y altavoz no a la vez al principio (si el altavoz está renderizando, cout se rechaza y
+viceversa) salvo que sea trivial hacerlo seguro. No rompas nada del jack: las pruebas de host existentes
+deben seguir pasando; añade pruebas de host para la cadena, el modelo térmico, la máscara de latches,
+el auditor del script I2C (clamps) y las puertas.
+
+Además, propuesta/speaker-selftest.ps1 (Windows PowerShell 5.1, ARM64, sin instalar nada: Add-Type con
+C# y WinMM waveOut/waveIn o WASAPI vía COM): parámetros -Render (subcadena del nombre del endpoint, por
+defecto "Altavoz interno"), -Capture (por defecto "USB Audio CODEC"), -Hz 1000, -Dbfs -20, -Seconds 2.
+Hace: 2 s de grabación de fondo, luego reproduce el tono mientras graba, y calcula con Goertzel la energía
+a Hz frente al ruido de fondo (dB SNR) y frente a bins vecinos; guarda los dos WAV y escribe un JSON con
+{render, capture, snr_db, detectado (snr_db >= 10), niveles}. Debe poder correr por SSH sin escritorio.
+
+Entrega INFORME-altavoz-01.md (español): qué cambiaste, riesgos, cómo instalar/activar (valores de registro)
+y cómo revertir. No escribas fuera de este directorio.

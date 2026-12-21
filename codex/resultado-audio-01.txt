@@ -1,0 +1,12 @@
+Entregado el encargo **audio-01**, sin red ni hardware y sin modificar las fuentes originales.
+
+- [Informe completo](INFORME-audio-01.md), con conclusiones, referencias fichero:línea y diseño del hipervisor.
+- [Sonda de laboratorio](propuesta/t8132_idle_probe.py).
+- [Parche 0013e.diff](propuesta/0013e.diff).
+- [Instrucciones de ejecución](propuesta/README.md) y [pruebas](pruebas/README.md).
+
+**Hallazgo principal.** La primera lectura de BAN2+0 ocurre durante el reset de `ADMAC_CONFIG`. También descubrí una ruta de limpieza que puede reutilizar el `carveout` anterior y acceder al canal sin superar `CHECK_FABRIC`.
+
+**Advertencia del parche.** Como ninguna señal disponible garantiza que BAN2 responderá, la política segura rechaza por defecto ambos streams del jack. La variante experimental conserva el audio con controles adicionales, pero sigue expuesta al aborto.
+
+**Verificación:** 17 pruebas superadas, una omitida por falta de compilador C11. El parche aplica limpiamente. La causa física queda pendiente de medición.
