@@ -1,7 +1,7 @@
 # GPU Apple M4 (G16G) en Windows — estado al 21-dic-2026 (noche)
 
-Paquete instalado: `AppleAgxWddm` 0.2.2.16 (modo solo-render «G16R») con `AgxwCrossDrain=2` en el registro; el 0.2.2.17 ya
-compilado deja ese valor por defecto. Drivers de usuario de Mesa/Aurora (D3D11 y Vulkan): x64 con todos los parches de abajo;
+Paquete instalado y validado: `AppleAgxWddm` 0.2.2.17 (modo solo-render «G16R»). Instalable: publicación `v0.2.2.17-gpu`
+del repositorio (zip sin firmar + `instalar-gpu.ps1`). Drivers de usuario de Mesa/Aurora (D3D11 y Vulkan): x64 con todos los parches de abajo;
 ARM64 todavía sin recompilar con los del 21-dic.
 
 | Archivo | Qué es |
@@ -10,6 +10,7 @@ ARM64 todavía sin recompilar con los del 21-dic.
 | `kmd/kmd-g16r-0225-a-0231-reserva-local.diff` | Reserva local de GPU: un bloque de RAM contigua reservado por el firmware se usa como segmento local de VidMm con páginas nativas de 16 KiB (sin copias sombra). Incluye la recuperación con el pestillo de falta levantado y el rechazo seguro de traslados no autenticados. |
 | `kmd/kmd-g16r-0231-a-0237-diagnostico-y-drenaje.diff` | Diagnóstico en el registro (eventos del firmware, foto del búfer de parámetros, de las colas y de las barreras en cada falta) y el arreglo del atasco de CS2: un render no se encadena detrás de cómputos en vuelo (`AgxwCrossDrain`, bit 1). |
 | `firmware/mu-j773g-reserva-gpu.diff`, `firmware/aura-lanzador-reserva-gpu.diff` | Lado del firmware de la reserva: el lanzador pasa `/chosen/aura,windows-gpu-pool-j773g`, Mu la reserva y la publica como décimo recurso de memoria del dispositivo ACPI de la GPU. |
+| `umd/mesa-aurora-080cb044b-completo-20261221.diff` | **Parche completo y de referencia** del driver de usuario: todo el árbol de Windows contra Mesa/Aurora `080cb044b` (24 archivos; el archivo nuevo va en `umd/archivos-nuevos/`). Los demás parches de `umd/` son pasos parciales, por historia. Incluye el diagnóstico `AURORA_FRAME_STATS=1`. |
 | `umd/mesa-umd-limpio-0220.diff` | Driver de usuario sobre Mesa/Aurora 080cb044b (22 archivos): superficies cross-adapter, pantalla indirecta, ventana USC de D3D11, límites de memoria, caché de shaders, WSI. |
 | `umd/hk-memoria-commit-20261221.diff` | Vulkan: la memoria disponible en Windows sale del compromiso libre. |
 | `umd/mesa-usc-cola-y-codigo-20261221.diff` | Vulkan: cada BO de la ventana de shaders lleva su guarda de 64 KiB mapeada (el firmware lee hasta 384 B más allá del final y en G16G una lectura sin mapear lo detiene); trozos de código de 4 MiB; registros `AURORA_USC_LOG` y `AURORA_CODE_STATS`. |

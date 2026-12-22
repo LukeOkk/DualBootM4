@@ -1,5 +1,10 @@
 # DualBootM4: Windows 11 ARM64 en un Mac mini M4
 
+> **Estado final (21-dic-2026).** El proyecto queda cerrado aquí. Windows 11 arranca y funciona en el Mac mini M4 con
+> disco, red, Wi-Fi, HDMI nativo y GPU acelerada (Vulkan y D3D11). Queda pendiente: rendimiento 3D jugable, D3D12 y
+> arrancar sin el portátil anfitrión. El driver de GPU instalable está en la
+> [publicación v0.2.2.17-gpu](../../releases/tag/v0.2.2.17-gpu).
+
 Copia de seguridad del avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Mac16,10,
 placa J773g, SoC T8132), arrancado con la pila aurora-silicon:
 
@@ -27,7 +32,7 @@ Para usar los perfiles y guiones hay que volver a poner los valores reales del e
 | Wi-Fi (BCM4388 C2 «sakhalin») | ✅ Funciona con `perfil-m7w2.json` (firmware arrancado, adaptador creado, escaneo). Puerto 0 + NWH2 en la política `guest-top` (aura 0005), DRT0 en Mu m7w (0007), Glass 0006. El firmware de Apple sale del IPSW y nunca entra en este repo |
 | GPU interna (G16G) | 🧪 D3D11 y Vulkan acelerados; Counter-Strike 2 en Vulkan llega al menú 3D sin congelarse, a ~7 fps (ver `gpu/README.md`). D3D12 pendiente |
 | Bluetooth y audio internos | 🧪 En las ramas de trabajo de Glass (`glass/ramas/`); detalle en `docs/REGISTRO-encargo.md` |
-| Arranque sin el portátil | ❌ Pendiente: Stage 2 compilado pero no instalado |
+| Arranque sin el portátil | ❌ No hecho. El anfitrión Linux sigue haciendo falta para arrancar: monta el túnel al SSD, aplica los parches de arranque, atiende el filtro del PCIe y alimenta el vigilante. Habría que pasar todo eso a aura (Stage 2 compilado pero no instalado) |
 
 ## Estructura
 
@@ -86,4 +91,15 @@ Todo está saneado: sin usuario de Windows, huella de certificado, UUID de disco
 - `fuentes/AppleAgxWddm-g16r-0.2.2.17-fuentes.tar.xz`: fuente del driver de kernel (sustituye a la 0.2.2.5).
 - `binarios/MACMINI2024_EFI-hdmi-adopt.fd.xz`: Mu del perfil HDMI con la reserva de GPU; `scripts/usb4/windows-siempre.env.hdmi-*-reserva-gpu.ejemplo`: perfil con y sin reserva.
 - `scripts/t06/auditar-github.py` y `sanear-github.py`: lo que se pasa antes de cada subida.
+- `gpu/umd/mesa-aurora-080cb044b-completo-20261221.diff`: parche completo y de referencia del driver de usuario (24 archivos contra Mesa/Aurora `080cb044b`).
+- `scripts/windows-completo/`: todos los scripts y programas de prueba del lado de Windows, tal como se usaron.
+- `scripts/windows/instalar-gpu.ps1`: instalador del paquete de GPU (firma local con certificado de prueba propio).
+
+## Qué queda por hacer
+
+1. **Rendimiento 3D**: Counter-Strike 2 en Vulkan funciona pero a ~7 fps; el límite es CPU por render en un hilo del juego (emulado x64), no la GPU. D3D11 con la reserva de GPU está sin medir.
+2. **D3D12**: sin implementar ni validar (`AuroraD3D12.dll` va en el paquete tal como sale de la compilación).
+3. **Arranque autónomo** (sin el portátil).
+4. **HDMI**: VRR, audio por HDMI y quitar el adaptador básico de Microsoft que Windows mantiene sobre el marco de arranque.
+5. Drivers de usuario ARM64 recompilados con los cambios del 21-dic.
 

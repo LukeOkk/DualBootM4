@@ -1,0 +1,1 @@
+Get-ChildItem -Recurse -File -Filter AppleAgxWddm.sys C:\Users\<usuario>\dbm-windows -EA 0 | ? { $_.LastWriteTime -gt [datetime]'2026-12-19T19:00' } | % { $_.LastWriteTime.ToString('HH:mm:ss') + ' ' + (Get-FileHash $_.FullName).Hash.Substring(0,12) + ' ' + $_.FullName }

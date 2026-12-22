@@ -13,6 +13,11 @@ cp $G/hk-memoria-commit-20261221.diff $G/mesa-usc-cola-y-codigo-20261221.diff $G
 cp $G/mu-j773g-reserva-gpu.diff $G/aura-lanzador-reserva-gpu.diff $R/gpu/firmware/
 rm -f $R/fuentes/AppleAgxWddm-g16r-0.2.2.5.tar.xz
 cp $G/AppleAgxWddm-g16r-0.2.2.17-fuentes.tar.xz $R/fuentes/
+# ---- Mesa: parche completo del árbol de Windows contra 080cb044b (es el de referencia) ----
+cp $G/mesa-aurora-080cb044b-completo-20261221.diff $R/gpu/umd/
+mkdir -p $R/gpu/umd/archivos-nuevos && cp -r $G/mesa-archivos-nuevos/. $R/gpu/umd/archivos-nuevos/
+# ---- todos los scripts y programas de prueba tal como están en Windows (solo código) ----
+rm -rf $R/scripts/windows-completo && mkdir -p $R/scripts/windows-completo && cp -r $G/scripts-windows-completo/. $R/scripts/windows-completo/
 # ---- scripts ----
 find $G/scripts-0206 $G/hdmi-windows -maxdepth 1 -type f -size -300k \( -name '*.ps1' -o -name '*.cmd' -o -name '*.c' -o -name '*.cpp' -o -name '*.py' -o -name '*.sh' -o -name '*.frag' -o -name '*.vert' -o -name '*.comp' -o -name '*.h' -o -name '*.rc' \) -not -name '*.spv.h' -not -name '*.frag.h' -not -name '*.vert.h' -exec cp {} $R/scripts/windows/ \;
 cp $T/t06/*.sh $T/t06/auditar-github.py $T/t06/sanear-github.py $R/scripts/t06/ 2>/dev/null || true

@@ -1,0 +1,2300 @@
+diff --git a/meson.build b/meson.build
+index d373bc6d2..90df1d5d3 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1949,7 +1949,8 @@ endif
+ with_compression = dep_zlib.found() or dep_zstd.found()
+ if with_compression
+   pre_args += '-DHAVE_COMPRESSION'
+-elif with_shader_cache
++# The Win32 multi-file cache stores uncompressed entries.
++elif with_shader_cache and host_machine.system() != 'windows'
+   error('Shader Cache requires compression')
+ endif
+ 
+@@ -2192,7 +2193,7 @@ with_spirv_tools = get_option('spirv-tools') \
+ # swap in the wrong (build-machine) library for a host-machine target.
+ dep_spirv_tools = dependency(
+   'SPIRV-Tools',
+-  required : with_spirv_tools,
++  required : with_spirv_tools, static : host_machine.system() == 'windows',
+   version : '>= 2024.1',
+ )
+ if dep_spirv_tools.found()
+diff --git a/src/aurora/compiler/agx3_lower_texture_publications.c b/src/aurora/compiler/agx3_lower_texture_publications.c
+index 41481e902..dd5406caf 100644
+--- a/src/aurora/compiler/agx3_lower_texture_publications.c
++++ b/src/aurora/compiler/agx3_lower_texture_publications.c
+@@ -954,15 +954,20 @@ agx3_lower_scalar_texture_publications(agx_context *ctx)
+       struct scalar_publication available[AGX3_STAGING_HALFS / 4];
+       unsigned count = 0, reserved = 0;
+       agx_foreach_instr_in_block_safe(block, I) {
+-         const bool lod_ok =
+-            compute
++         /* lod_mode and src[1] are only meaningful on a 6-source sample:
++          * reading them first walked off the end of shorter source arrays
++          * (an access violation in CS2's compute shaders on G16). */
++         const bool sample6 =
++            I->op == AGX_OPCODE_TEXTURE_SAMPLE && I->nr_srcs == 6;
++         const bool lod_ok = sample6 &&
++            (compute
+                ? (I->lod_mode == AGX_LOD_MODE_LOD_MIN &&
+                   I->src[1].type == AGX_INDEX_IMMEDIATE &&
+                   I->src[1].value == 0)
+                : (I->lod_mode == AGX_LOD_MODE_AUTO_LOD ||
+                   ((I->lod_mode == AGX_LOD_MODE_AUTO_LOD_BIAS ||
+                     I->lod_mode == AGX_LOD_MODE_LOD_MIN) &&
+-                   I->src[1].type == AGX_INDEX_IMMEDIATE));
++                   I->src[1].type == AGX_INDEX_IMMEDIATE)));
+          bool eligible =
+             I->op == AGX_OPCODE_TEXTURE_SAMPLE && !agx_texture_resource(I) &&
+             !I->agx3_tex_coords_staged && I->dim == (m5 ? AGX_DIM_3D : AGX_DIM_2D) && !I->query_lod &&
+diff --git a/src/aurora/lib/agx_bridge_vma.c b/src/aurora/lib/agx_bridge_vma.c
+index c23af69a3..3e83be5dd 100644
+--- a/src/aurora/lib/agx_bridge_vma.c
++++ b/src/aurora/lib/agx_bridge_vma.c
+@@ -364,6 +364,13 @@ agx_bridge_vma_register(struct agx_device *dev, uint64_t main_start,
+          part_main_size = main_size - main_size / 4;
+          part_usc_start = usc_start + usc_size / 4;
+          part_usc_size = usc_size - usc_size / 4;
++         /* D3D11 needs far more than 256 MiB of shader VA for a real game (CS2
++          * exhausts it at the main menu); it now also owns [1088 MiB, 2 GiB),
++          * so standalone Vulkan keeps the upper half only. */
++         if (usc_start == UINT64_C(0x10000000000) && usc_size >= (UINT64_C(4) << 30)) {
++            part_usc_start = usc_start + usc_size / 2;
++            part_usc_size = usc_size - usc_size / 2;
++         }
+          if (usc_start == UINT64_C(0x10000000000) &&
+              part_usc_start >= UINT64_C(0x10040000000)) {
+             a->rq_hole_start = usc_start + UINT64_C(0x10000000);
+@@ -372,6 +379,16 @@ agx_bridge_vma_register(struct agx_device *dev, uint64_t main_start,
+       }
+       util_vma_heap_init(&a->main_heap, part_main_start, part_main_size);
+       util_vma_heap_init(&a->usc_heap, part_usc_start, part_usc_size);
++      /* D3D11 (slot 0): 256 MiB of USC VA is not enough for a game's shader
++       * and internal-program pools; once it ran out every pool growth failed
++       * and each failure emptied the whole BO cache (CS2 -dx11 at ~1 fps).
++       * Add [usc+1088 MiB, usc+2 GiB), past D3D12's slice and the vdir hole and
++       * below standalone Vulkan's half. */
++      if ((rt != NULL || part_slot != 0u) && part_slot == 0u &&
++          usc_start == UINT64_C(0x10000000000) && usc_size >= (UINT64_C(4) << 30) &&
++          part_usc_size == UINT64_C(0x10000000))
++         util_vma_heap_free(&a->usc_heap, usc_start + UINT64_C(0x44000000),
++                            UINT64_C(0x3c000000));
+       bool layout_ok = agx_va_reserve_runtime_graph_hole(
+          dev->chip, &a->main_heap, part_main_start, part_main_size, dev->sparse_ro_offset,
+          &a->usc_heap, part_usc_start, part_usc_size);
+diff --git a/src/aurora/lib/agx_device.c b/src/aurora/lib/agx_device.c
+index 365cc8672..dff82259e 100644
+--- a/src/aurora/lib/agx_device.c
++++ b/src/aurora/lib/agx_device.c
+@@ -2291,6 +2291,12 @@ agx_open_device(void *memctx, struct agx_device *dev)
+       local_main_size = user_size - user_size / 4;
+       local_usc_start = dev->shader_base + shader_size / 4;
+       local_usc_size = shader_size - shader_size / 4;
++      /* See agx_bridge_vma.c: D3D11 now also owns [1088 MiB, 2 GiB). */
++      if (dev->shader_base == UINT64_C(0x10000000000) &&
++          shader_size >= (UINT64_C(4) << 30)) {
++         local_usc_start = dev->shader_base + shader_size / 2;
++         local_usc_size = shader_size - shader_size / 2;
++      }
+    }
+ #endif
+    util_vma_heap_init(&dev->main_heap, local_main_start, local_main_size);
+diff --git a/src/aurora/lib/agx_device_d3dkmt.c b/src/aurora/lib/agx_device_d3dkmt.c
+index 24cb05913..21749cde3 100644
+--- a/src/aurora/lib/agx_device_d3dkmt.c
++++ b/src/aurora/lib/agx_device_d3dkmt.c
+@@ -45,6 +45,8 @@
+ #include "agx_perfstats.h"
+ #include "layout.h"
+ 
++static bool d3dkmt_force_explicit_sync(void);
++
+ /* GPU virtual-address reservations are owned by dxgkrnl's process/adapter
+  * address space, not by an individual D3DKMT device.  Vulkan keeps a
+  * physical-device winsys alive while creating one or more logical-device
+@@ -363,6 +365,206 @@ d3dkmt_log_flushed(const char *fmt, ...)
+    errno = saved_errno;
+ }
+ 
++/* -------------------------------------------------------------------------
++ * DualBootM4 diagnostics, AURORA_STALL_LOG=1: a watchdog thread reports every
++ * CPU fence wait that has been blocked for more than 3 s (fence handle, the
++ * value it waits for and the value the fence holds), together with the most
++ * recent GPU-side waits and submits, so a frozen application shows which
++ * fence never advanced.
++ * ------------------------------------------------------------------------- */
++struct d3dkmt_stall_slot {
++   volatile LONG used;
++   volatile LONG reported;
++   DWORD tid;
++   uint32_t handle;
++   uint32_t count;
++   uint32_t what;
++   uint64_t value;
++   const volatile uint64_t *cur;
++   ULONGLONG start;
++};
++struct d3dkmt_stall_ev {
++   DWORD tid;
++   uint32_t kind; /* 'G' gpu wait, 'S' submit */
++   uint32_t ctx;
++   uint32_t n;
++   uint32_t h[3];
++   uint64_t v[3];
++   ULONGLONG t;
++};
++static struct d3dkmt_stall_slot d3dkmt_stall_slots[64];
++/* Timed waits that keep expiring on the same fence value (a caller polling in a loop). */
++struct d3dkmt_stall_poll {
++   uint32_t handle;
++   uint32_t what;
++   uint64_t value;
++   const volatile uint64_t *cur;
++   ULONGLONG first;
++   ULONGLONG last;
++   uint32_t times;
++   uint32_t reported;
++   DWORD tid;
++};
++static struct d3dkmt_stall_poll d3dkmt_stall_polls[16];
++static volatile LONG d3dkmt_stall_poll_lock;
++static struct d3dkmt_stall_ev d3dkmt_stall_evs[64];
++static volatile LONG d3dkmt_stall_ev_n;
++static volatile LONG d3dkmt_stall_mode; /* 0 unknown, 1 off, 2 on */
++
++static DWORD WINAPI
++d3dkmt_stall_thread(LPVOID arg)
++{
++   (void)arg;
++   for (;;) {
++      Sleep(1500);
++      const ULONGLONG now = GetTickCount64();
++      bool fresh = false;
++      for (unsigned i = 0; i < 64; i++) {
++         struct d3dkmt_stall_slot *sl = &d3dkmt_stall_slots[i];
++         if (sl->used != 2 || now - sl->start < 3000 || sl->reported)
++            continue;
++         sl->reported = 1;
++         fresh = true;
++         d3dkmt_log_flushed("stall: t=%llu cpu-wait tid=%lu what=%u fence=0x%x n=%u want=%llu has=%llu for=%llu ms\n",
++                            (unsigned long long)now, (unsigned long)sl->tid, sl->what,
++                            sl->handle, sl->count, (unsigned long long)sl->value,
++                            (unsigned long long)(sl->cur ? *sl->cur : 0),
++                            (unsigned long long)(now - sl->start));
++      }
++      for (unsigned i = 0; i < 16; i++) {
++         struct d3dkmt_stall_poll *pl = &d3dkmt_stall_polls[i];
++         if (pl->times == 0 || pl->reported || pl->last - pl->first < 3000 || now - pl->last > 3000)
++            continue;
++         pl->reported = 1;
++         fresh = true;
++         d3dkmt_log_flushed("stall: t=%llu poll-wait tid=%lu what=%u fence=0x%x want=%llu has=%llu timeouts=%u over=%llu ms\n",
++                            (unsigned long long)now, (unsigned long)pl->tid, pl->what, pl->handle,
++                            (unsigned long long)pl->value,
++                            (unsigned long long)(pl->cur ? *pl->cur : 0), pl->times,
++                            (unsigned long long)(pl->last - pl->first));
++      }
++      if (!fresh)
++         continue;
++      const LONG end = d3dkmt_stall_ev_n;
++      for (LONG k = (end > 40 ? end - 40 : 0); k < end; k++) {
++         const struct d3dkmt_stall_ev *e = &d3dkmt_stall_evs[k & 63];
++         d3dkmt_log_flushed("stall:   %c t=%llu tid=%lu ctx=0x%x n=%u [0x%x>=%llu] [0x%x>=%llu] [0x%x>=%llu]\n",
++                            (int)e->kind, (unsigned long long)e->t, (unsigned long)e->tid,
++                            e->ctx, e->n, e->h[0], (unsigned long long)e->v[0], e->h[1],
++                            (unsigned long long)e->v[1], e->h[2], (unsigned long long)e->v[2]);
++      }
++   }
++   return 0;
++}
++
++static bool
++d3dkmt_stall_on(void)
++{
++   LONG m = d3dkmt_stall_mode;
++   if (m == 0) {
++      const char *e = getenv("AURORA_STALL_LOG");
++      m = (e != NULL && e[0] == '1') ? 2 : 1;
++      if (InterlockedCompareExchange(&d3dkmt_stall_mode, m, 0) == 0 && m == 2) {
++         HANDLE th = CreateThread(NULL, 0, d3dkmt_stall_thread, NULL, 0, NULL);
++         if (th != NULL)
++            CloseHandle(th);
++      }
++   }
++   return m == 2;
++}
++
++static int
++d3dkmt_stall_enter(unsigned what, const agx_kmt_handle *handles,
++                   const volatile uint64_t *const *current, const uint64_t *values,
++                   uint32_t count)
++{
++   if (!d3dkmt_stall_on() || count == 0)
++      return -1;
++   for (unsigned i = 0; i < 64; i++) {
++      struct d3dkmt_stall_slot *sl = &d3dkmt_stall_slots[i];
++      if (InterlockedCompareExchange(&sl->used, 1, 0) != 0)
++         continue;
++      sl->reported = 0;
++      sl->tid = GetCurrentThreadId();
++      sl->what = what;
++      sl->handle = (uint32_t)handles[0];
++      sl->count = count;
++      sl->value = values[0];
++      sl->cur = current ? current[0] : NULL;
++      sl->start = GetTickCount64();
++      sl->used = 2;
++      return (int)i;
++   }
++   return -1;
++}
++
++static void
++d3dkmt_stall_leave(int slot)
++{
++   if (slot < 0)
++      return;
++   struct d3dkmt_stall_slot *sl = &d3dkmt_stall_slots[slot];
++   if (sl->reported)
++      d3dkmt_log_flushed("stall: t=%llu resumed tid=%lu fence=0x%x want=%llu after=%llu ms\n",
++                         (unsigned long long)GetTickCount64(), (unsigned long)sl->tid, sl->handle,
++                         (unsigned long long)sl->value,
++                         (unsigned long long)(GetTickCount64() - sl->start));
++   sl->used = 0;
++}
++
++static void
++d3dkmt_stall_timeout(unsigned what, agx_kmt_handle handle, uint64_t value,
++                     const volatile uint64_t *cur)
++{
++   if (!d3dkmt_stall_on())
++      return;
++   while (InterlockedCompareExchange(&d3dkmt_stall_poll_lock, 1, 0) != 0)
++      YieldProcessor();
++   const ULONGLONG now = GetTickCount64();
++   struct d3dkmt_stall_poll *pick = NULL, *oldest = &d3dkmt_stall_polls[0];
++   for (unsigned i = 0; i < 16; i++) {
++      struct d3dkmt_stall_poll *pl = &d3dkmt_stall_polls[i];
++      if (pl->times != 0 && pl->handle == (uint32_t)handle && pl->value == value) {
++         pick = pl;
++         break;
++      }
++      if (pl->last < oldest->last)
++         oldest = pl;
++   }
++   if (pick == NULL) {
++      pick = oldest;
++      memset(pick, 0, sizeof(*pick));
++      pick->handle = (uint32_t)handle;
++      pick->value = value;
++      pick->first = now;
++   }
++   pick->what = what;
++   pick->cur = cur;
++   pick->tid = GetCurrentThreadId();
++   pick->last = now;
++   pick->times++;
++   d3dkmt_stall_poll_lock = 0;
++}
++
++static void
++d3dkmt_stall_event(uint32_t kind, uint32_t ctx, const agx_kmt_handle *h, const uint64_t *v,
++                   uint32_t n)
++{
++   if (!d3dkmt_stall_on())
++      return;
++   const LONG k = InterlockedIncrement(&d3dkmt_stall_ev_n) - 1;
++   struct d3dkmt_stall_ev *e = &d3dkmt_stall_evs[k & 63];
++   e->tid = GetCurrentThreadId();
++   e->kind = kind;
++   e->ctx = ctx;
++   e->n = n;
++   for (unsigned i = 0; i < 3; i++) {
++      e->h[i] = (h != NULL && i < n) ? (uint32_t)h[i] : 0;
++      e->v[i] = (v != NULL && i < n) ? v[i] : 0;
++   }
++   e->t = GetTickCount64();
++}
++
+ /* -------------------------------------------------------------------------
+  * Error mapping and waits.
+  * ------------------------------------------------------------------------- */
+@@ -487,6 +689,14 @@ agx_d3dkmt_poll_cpu_fences(const volatile uint64_t *const *current,
+    return ret;
+ }
+ 
++static int
++d3dkmt_wait_cpu_event_inner(struct agx_d3dkmt_winsys *ws,
++                            const agx_kmt_handle *kmt,
++                            const volatile uint64_t *const *current,
++                            const uint64_t *values, uint32_t count,
++                            bool wait_any, uint32_t timeout_ms,
++                            uint32_t *first_signaled);
++
+ int
+ agx_d3dkmt_wait_cpu_event(struct agx_d3dkmt_winsys *ws,
+                           const agx_kmt_handle *kmt,
+@@ -494,6 +704,34 @@ agx_d3dkmt_wait_cpu_event(struct agx_d3dkmt_winsys *ws,
+                           const uint64_t *values, uint32_t count,
+                           bool wait_any, uint32_t timeout_ms,
+                           uint32_t *first_signaled)
++{
++   const int slot = d3dkmt_stall_enter(2u, kmt, current, values, count);
++   const int ret = d3dkmt_wait_cpu_event_inner(ws, kmt, current, values, count, wait_any,
++                                               timeout_ms, first_signaled);
++   const int saved_errno = errno;
++   if (ret != 0 && saved_errno == ETIME && count != 0) {
++      /* Report the first fence of the set that has not reached its value. */
++      uint32_t k = 0;
++      for (uint32_t i = 0; i < count; i++) {
++         if (current != NULL && current[i] != NULL && *current[i] < values[i]) {
++            k = i;
++            break;
++         }
++      }
++      d3dkmt_stall_timeout(2u, kmt[k], values[k], current ? current[k] : NULL);
++   }
++   d3dkmt_stall_leave(slot);
++   errno = saved_errno;
++   return ret;
++}
++
++static int
++d3dkmt_wait_cpu_event_inner(struct agx_d3dkmt_winsys *ws,
++                            const agx_kmt_handle *kmt,
++                            const volatile uint64_t *const *current,
++                            const uint64_t *values, uint32_t count,
++                            bool wait_any, uint32_t timeout_ms,
++                            uint32_t *first_signaled)
+ {
+    if (timeout_ms == AGX_D3DKMT_INFINITE) {
+       errno = EINVAL;
+@@ -584,10 +822,35 @@ agx_d3dkmt_wait_cpu_event(struct agx_d3dkmt_winsys *ws,
+    return -1;
+ }
+ 
++static int
++d3dkmt_wait_fence_inner(struct agx_d3dkmt_winsys *ws, agx_kmt_handle fence,
++                        const volatile uint64_t *fence_cpu, uint64_t value,
++                        uint32_t timeout_ms);
++
+ int
+ agx_d3dkmt_wait_fence(struct agx_d3dkmt_winsys *ws, agx_kmt_handle fence,
+                       const volatile uint64_t *fence_cpu, uint64_t value,
+                       uint32_t timeout_ms)
++{
++   if (timeout_ms == 0 || (fence_cpu != NULL && *fence_cpu >= value))
++      return d3dkmt_wait_fence_inner(ws, fence, fence_cpu, value, timeout_ms);
++   const agx_kmt_handle h[1] = {fence};
++   const uint64_t v[1] = {value};
++   const volatile uint64_t *c[1] = {fence_cpu};
++   const int slot = d3dkmt_stall_enter(1u, h, c, v, 1);
++   const int ret = d3dkmt_wait_fence_inner(ws, fence, fence_cpu, value, timeout_ms);
++   const int saved_errno = errno;
++   if (ret != 0 && saved_errno == ETIME)
++      d3dkmt_stall_timeout(1u, fence, value, fence_cpu);
++   d3dkmt_stall_leave(slot);
++   errno = saved_errno;
++   return ret;
++}
++
++static int
++d3dkmt_wait_fence_inner(struct agx_d3dkmt_winsys *ws, agx_kmt_handle fence,
++                        const volatile uint64_t *fence_cpu, uint64_t value,
++                        uint32_t timeout_ms)
+ {
+    const agx_kmt_handle handles[1] = {fence};
+    const uint64_t values[1] = {value};
+@@ -895,6 +1158,7 @@ d3dkmt_sync_residency_for_submit(struct agx_d3dkmt_winsys *ws,
+       .ObjectHandleArray = objs,
+       .MonitoredFenceValueArray = vals,
+    };
++   d3dkmt_stall_event('g', (uint32_t)hContext, objs, vals, n);
+    agx_kmt_status st = ws->fns.WaitForSynchronizationObjectFromGpu(&wait);
+    if (AGX_KMT_SUCCESS(st)) {
+       if (unlikely(agx_perfstats_on)) {
+@@ -1130,6 +1394,10 @@ d3dkmt_create_allocation(struct agx_d3dkmt_winsys *ws, uint64_t size,
+    return true;
+ }
+ 
++/* Extra mapped bytes after bo->size that d3dkmt_bo_alloc() put in the allocation
++ * it is about to adopt (same thread, consumed by d3dkmt_adopt_allocation()). */
++static __thread size_t d3dkmt_usc_tail_pending;
++
+ static struct agx_bo *
+ d3dkmt_adopt_allocation(
+    struct agx_device *dev, size_t size, size_t align, enum agx_bo_flags flags,
+@@ -1206,10 +1474,23 @@ d3dkmt_adopt_allocation(
+    if (!(flags & AGX_BO_READONLY))
+       bind |= DRM_ASAHI_BIND_WRITE;
+ 
+-   if (agx_bo_bind(dev, bo, bo->va->addr, bo->size, 0, bind)) {
++   /* DualBootM4 (21-dic): d3dkmt_bo_alloc made the allocation of a USC-window BO
++    * one guard longer than bo->size. Map that tail too, so the VA guard after
++    * the BO is backed by (zero-filled) memory of the same allocation: the
++    * firmware's USC fetch reads up to 384 B past the last word, and on the
++    * G16G an unmapped read there halts it (GPU fault at <BO end>+0x80..0x380,
++    * CS2). The whole VA (BO + guard) is then what agx_bo_free() unbinds. */
++   size_t usc_tail = d3dkmt_usc_tail_pending;
++   d3dkmt_usc_tail_pending = 0;
++   if (usc_tail != 0 && (va != NULL || bo->va->size_B != bo->size + usc_tail))
++      usc_tail = 0;
++
++   if (agx_bo_bind(dev, bo, bo->va->addr, bo->size + usc_tail, 0, bind)) {
+       agx_bo_free(dev, bo);
+       return NULL;
+    }
++   if (usc_tail != 0)
++      bo->va->guard_bound = true;
+ 
+    __atomic_add_fetch(&dev->bo_table_gen, 1u, __ATOMIC_RELEASE);
+    return bo;
+@@ -1253,6 +1534,7 @@ static struct agx_bo *
+ d3dkmt_bo_alloc(struct agx_device *dev, size_t size, size_t align,
+                 enum agx_bo_flags flags, struct agx_va *va)
+ {
++   d3dkmt_usc_tail_pending = 0;
+    struct agx_d3dkmt_winsys *ws = agx_d3dkmt_ws(dev);
+ 
+    /* executable implies low va */
+@@ -1264,12 +1546,20 @@ d3dkmt_bo_alloc(struct agx_device *dev, size_t size, size_t align,
+       (flags & AGX_BO_SHAREABLE)
+          ? AGX_D3DKMT_EXTERNAL_MEMORY_OPAQUE_WIN32
+          : AGX_D3DKMT_EXTERNAL_MEMORY_NONE;
+-   if (!d3dkmt_create_allocation(ws, size, flags,
++   /* See d3dkmt_adopt_allocation(): a private USC-window BO carries one
++    * guard's worth of extra, mapped memory after its usable size. */
++   const size_t usc_tail =
++      ((flags & AGX_BO_LOW_VA) != 0 && va == NULL &&
++       external_type == AGX_D3DKMT_EXTERNAL_MEMORY_NONE &&
++       dev->guard_size != 0 && (dev->guard_size % 16384) == 0)
++         ? (size_t)dev->guard_size : 0;
++   if (!d3dkmt_create_allocation(ws, size + usc_tail, flags,
+                                  external_type, &record)) {
+       d3dkmt_log_flushed("D3DKMTCreateAllocation2 failed\n");
+       agx_va_free(dev, va, false);
+       return NULL;
+    }
++   d3dkmt_usc_tail_pending = usc_tail;
+ 
+    if (external_type != AGX_D3DKMT_EXTERNAL_MEMORY_NONE) {
+       struct agx_d3dkmt_allocation_info kmd;
+@@ -2312,6 +2602,31 @@ d3dkmt_bo_bind(struct agx_device *dev, struct drm_asahi_gem_bind_op *ops,
+    if (ret != 0)
+       agx_d3dkmt_mark_device_lost(ws, NULL);
+ 
++   {
++      /* AURORA_USC_LOG=1: every map/unmap inside the USC (shader) window, with the
++       * VA fence it completes at, to match a GPU fault address to a BO lifetime. */
++      static int usc_log = -1;
++      if (usc_log < 0) {
++         const char *e = getenv("AURORA_USC_LOG");
++         usc_log = e != NULL && e[0] == '1';
++      }
++      if (usc_log) {
++         for (uint32_t i = 0; i < nops; ++i) {
++            const uint64_t base = uops[i].MapProtect.BaseAddress;
++            if (base < dev->shader_base || base >= dev->shader_base + (UINT64_C(1) << 32))
++               continue;
++            d3dkmt_log_flushed("usc: t=%llu %s base=0x%llx size=0x%llx fence=%llu done=%llu wait=%d ret=%d\n",
++                               (unsigned long long)GetTickCount64(),
++                               uops[i].OperationType == AGX_KMT_UPDATEGPUVA_UNMAP ? "UNMAP" : "MAP",
++                               (unsigned long long)base,
++                               (unsigned long long)uops[i].MapProtect.SizeInBytes,
++                               (unsigned long long)completion_value,
++                               (unsigned long long)(ws->va_fence_cpu ? *ws->va_fence_cpu : 0ull),
++                               wait_now ? 1 : 0, ret);
++         }
++      }
++   }
++
+    if (ws->v6_log && count == 1 && ops[0].range >= (16u << 20)) {
+       static uint32_t large_bind_events;
+       if (__atomic_fetch_add(&large_bind_events, 1, __ATOMIC_RELAXED) < 128)
+@@ -4638,7 +4953,8 @@ d3dkmt_flush_ctx(struct agx_device *dev, uint32_t queue_id)
+       struct agxw_submit_private_v6 *v6 = (void *)priv;
+       v6->base.version = AGXW_AGREE_SUBMIT_VERSION;
+       v6->base.flags = AGXW_AGREE_V6_FLAGS | AGXW_SUBMIT_HOST_WRITES_RELEASED |
+-         (explicit_sync_fallback ? AGXW_SUBMIT_SYNC_EXPLICIT_CPU_SHADOWS : 0u);
++         ((explicit_sync_fallback || d3dkmt_force_explicit_sync())
++             ? AGXW_SUBMIT_SYNC_EXPLICIT_CPU_SHADOWS : 0u);
+       v6->primary_write_range_count = primary_writes.count;
+       struct agxw_submit_read_range *writes = read_ranges + v6->read_range_count;
+       for (unsigned i = 0; i < primary_writes.count; i++)
+@@ -4679,6 +4995,7 @@ d3dkmt_flush_ctx(struct agx_device *dev, uint32_t queue_id)
+          .ObjectHandleArray = waits,
+          .MonitoredFenceValueArray = wait_values,
+       };
++      d3dkmt_stall_event('G', (uint32_t)wait.hContext, waits, wait_values, n_wait);
+       agx_kmt_status st = ws->fns.WaitForSynchronizationObjectFromGpu(&wait);
+       if (!AGX_KMT_SUCCESS(st)) {
+          d3dkmt_log_flushed("agxw-v6: defer-flush gpu-wait failed status=0x%08x objects=%u ctx=0x%x\n",
+@@ -4697,6 +5014,7 @@ d3dkmt_flush_ctx(struct agx_device *dev, uint32_t queue_id)
+       .BroadcastContextCount = 1,
+       .BroadcastContext = {hContext},
+    };
++   d3dkmt_stall_event('S', (uint32_t)cmd.BroadcastContext[0], NULL, NULL, 0);
+    agx_kmt_status st = ws->fns.SubmitCommand(&cmd);
+    AGX_PERF_INC(submits);
+    if (!AGX_KMT_SUCCESS(st)) {
+@@ -5610,7 +5928,8 @@ d3dkmt_submit(struct agx_device *dev, struct drm_asahi_submit *submit,
+       /* drivers/AppleAgxWddm/core/agxw_agreement.h, section 2. */
+       v6->base.version = AGXW_AGREE_SUBMIT_VERSION;
+       v6->base.flags = AGXW_AGREE_V6_FLAGS | AGXW_SUBMIT_HOST_WRITES_RELEASED |
+-         (explicit_sync_fallback ? AGXW_SUBMIT_SYNC_EXPLICIT_CPU_SHADOWS : 0u);
++         ((explicit_sync_fallback || d3dkmt_force_explicit_sync())
++             ? AGXW_SUBMIT_SYNC_EXPLICIT_CPU_SHADOWS : 0u);
+       v6->primary_write_range_count = primary->count;
+       struct agxw_submit_read_range *writes = read_ranges + v6->read_range_count;
+       for (unsigned i = 0; i < primary->count; i++)
+@@ -5737,6 +6056,7 @@ d3dkmt_submit(struct agx_device *dev, struct drm_asahi_submit *submit,
+          .ObjectHandleArray = waits,
+          .MonitoredFenceValueArray = wait_values,
+       };
++      d3dkmt_stall_event('G', (uint32_t)wait.hContext, waits, wait_values, n_wait);
+       agx_kmt_status st = ws->fns.WaitForSynchronizationObjectFromGpu(&wait);
+       if (!AGX_KMT_SUCCESS(st)) {
+          if (agx_d3dkmt_v6_first(ws, AGX_D3DKMT_V6_GPU_WAIT))
+@@ -5758,6 +6078,7 @@ d3dkmt_submit(struct agx_device *dev, struct drm_asahi_submit *submit,
+       .BroadcastContext = {ctx->hContext},
+    };
+ 
++   d3dkmt_stall_event('S', (uint32_t)cmd.BroadcastContext[0], NULL, NULL, 0);
+    agx_kmt_status st = ws->fns.SubmitCommand(&cmd);
+    AGX_PERF_INC(submits);
+    if (ws->v6_log) {
+@@ -7127,7 +7448,7 @@ d3dkmt_simple_ioctl(struct agx_device *dev, unsigned cmd, void *req)
+     * context-private record has no render SCS layout field, so a request
+     * that carries one is refused rather than silently dropped. */
+    const unsigned queue_create_legacy =
+-      _IOC(_IOC_READ | _IOC_WRITE, DRM_IOCTL_BASE,
++      _IOC(_IOC_DIR(DRM_IOCTL_ASAHI_QUEUE_CREATE), DRM_IOCTL_BASE,
+            DRM_COMMAND_BASE + DRM_ASAHI_QUEUE_CREATE,
+            offsetof(struct drm_asahi_queue_create, render_scs_layout));
+    if (cmd == queue_create_legacy)
+@@ -7173,6 +7494,22 @@ const agx_device_ops_t agx_device_d3dkmt_ops = {
+    .bo_free = d3dkmt_bo_free,
+ };
+ 
++/* AURORA_D3DKMT_SYNC_EXPLICIT_ALL=1 asks the KMD to resync all explicit
++ * CPU shadows on every v6 submit. This is a temporary workaround while
++ * dirty-range tracking for EXPLICIT_CPU_SYNC BOs misses writes in D3D11. */
++static bool
++d3dkmt_force_explicit_sync(void)
++{
++   static int cached = -1;
++   int enabled = p_atomic_read(&cached);
++   if (enabled < 0) {
++      const char *value = getenv("AURORA_D3DKMT_SYNC_EXPLICIT_ALL");
++      enabled = value != NULL && strcmp(value, "1") == 0;
++      p_atomic_set(&cached, enabled);
++   }
++   return enabled != 0;
++}
++
+ /* -------------------------------------------------------------------------
+  * Adapter enumeration and device open.
+  * ------------------------------------------------------------------------- */
+@@ -7481,6 +7818,64 @@ agx_d3dkmt_open_device_rt(struct agx_device *dev, const struct agx_kmt_luid *lui
+             sizeof(params->client_memory_limit) &&
+       AGX_D3DKMT_PARAMS_GLOBAL_SIZE <= sizeof(*params),
+       "identity-announced params layout");
++   if (!agx_d3dkmt_params_match_identity(&identity, params->chip_id,
++                                         params->gpu_generation,
++                                         params->gpu_variant,
++                                         params->gpu_revision)) {
++      /* An indirect display (IddCx) that renders on this GPU shows up as a
++       * second adapter with its own LUID.  dxgkrnl forwards its
++       * UMDRIVERPRIVATE query to the render adapter, so the identity above
++       * is ours, but DxgkDdiEscape is not forwarded: GET_PARAMS "succeeds"
++       * with an untouched (zero) reply.  Find the real AppleAgxWddm adapter
++       * with the same identity and use it instead. */
++      struct agx_kmt_enumadapters2 en = {0};
++      struct agx_kmt_adapterinfo *infos = NULL;
++      bool adopted = false;
++      if (AGX_KMT_SUCCESS(ws->fns.EnumAdapters2(&en)) && en.NumAdapters != 0 &&
++          (infos = calloc(en.NumAdapters, sizeof(*infos))) != NULL) {
++         en.pAdapters = infos;
++         if (AGX_KMT_SUCCESS(ws->fns.EnumAdapters2(&en))) {
++            for (uint32_t i = 0; i < en.NumAdapters; ++i) {
++               struct agx_d3dkmt_policy pol = agx_d3dkmt_policy_default();
++               struct agxw_adapter_identity id2;
++               const agx_kmt_handle old = ws->adapter;
++               bool ok = false;
++               if (!adopted &&
++                   (infos[i].AdapterLuid.LowPart != ws->luid.LowPart ||
++                    infos[i].AdapterLuid.HighPart != ws->luid.HighPart) &&
++                   query_identity(&ws->fns, infos[i].hAdapter, &pol, &id2) &&
++                   id2.chip_id == identity.chip_id &&
++                   id2.params_blob_size == identity.params_blob_size) {
++                  ws->adapter = infos[i].hAdapter;
++                  memset(ws->params, 0, ws->params_size);
++                  ok = d3dkmt_escape(ws, AGXW_ESC_GET_PARAMS, ws->params,
++                                     ws->params_size) == 0 &&
++                       agx_d3dkmt_params_match_identity(
++                          &id2, params->chip_id, params->gpu_generation,
++                          params->gpu_variant, params->gpu_revision);
++                  if (ok) {
++                     struct agx_kmt_closeadapter ca0 = {.hAdapter = old};
++                     ws->fns.CloseAdapter(&ca0);
++                     ws->luid = infos[i].AdapterLuid;
++                     ws->policy = pol;
++                     identity = id2;
++                     adopted = true;
++                  } else {
++                     ws->adapter = old;
++                  }
++               }
++               if (!ok) {
++                  struct agx_kmt_closeadapter ca1 = {.hAdapter = infos[i].hAdapter};
++                  ws->fns.CloseAdapter(&ca1);
++               }
++            }
++         }
++      }
++      free(infos);
++      if (adopted)
++         d3dkmt_log_flushed("honeykrisp: indirect-display adapter redirected to render adapter %08x:%08x\n",
++                            (unsigned)ws->luid.HighPart, (unsigned)ws->luid.LowPart);
++   }
+    if (!agx_d3dkmt_params_match_identity(&identity, params->chip_id,
+                                          params->gpu_generation,
+                                          params->gpu_variant,
+diff --git a/src/aurora/lib/meson.build b/src/aurora/lib/meson.build
+index 1e72849b9..d3e3ef63a 100644
+--- a/src/aurora/lib/meson.build
++++ b/src/aurora/lib/meson.build
+@@ -141,7 +141,7 @@ if host_machine.system() == 'windows'
+   ) + asahi_win_kmd_files
+   kmd_uapi_core_dir = meson.get_external_property('ntagx_kmd_uapi_core', '')
+   wddm_contract_dir = meson.get_external_property('ntagx_wddm_contract_core',
+-                                                  '')
++                                                  '../../../../deck/sonda-01905/arbol/drivers/AppleAgxWddm/core')
+   asahi_win_agxkmd = kmd_uapi_core_dir != ''
+   asahi_win_d3dkmt = asahi_win_agxkmd or wddm_contract_dir != ''
+   # Without them, these give the entry points hk and agx_device.c name
+diff --git a/src/aurora/libagx/meson.build b/src/aurora/libagx/meson.build
+index 0a9be4bf1..54a30bc31 100644
+--- a/src/aurora/libagx/meson.build
++++ b/src/aurora/libagx/meson.build
+@@ -17,7 +17,7 @@ libagx_shader_files = files(
+ 
+ libagx_spv = custom_target(
+   input : libagx_shader_files,
+-  output : 'libagx.spv',
++  output : 'libagx.raw.spv',
+   command : [
+     prog_mesa_clc, '-o', '@OUTPUT@', '--depfile', '@DEPFILE@',
+     libagx_shader_files, '--',
+@@ -46,6 +46,12 @@ libagx_spv = custom_target(
+   depfile : 'libagx_shaders.h.d',
+ )
+ 
++libagx_spv = custom_target(
++  input : libagx_spv,
++  output : 'libagx.spv',
++  command : [prog_python, files('../../../../toolchain/mesa/order_spirv.py'), '@INPUT@', '@OUTPUT@'],
++)
++
+ libagx = custom_target(
+   input : libagx_spv,
+   output : ['libagx.cpp', 'libagx.h'],
+diff --git a/src/aurora/vulkan/hk_cmd_buffer.c b/src/aurora/vulkan/hk_cmd_buffer.c
+index 90d161fa6..480ada5bb 100644
+--- a/src/aurora/vulkan/hk_cmd_buffer.c
++++ b/src/aurora/vulkan/hk_cmd_buffer.c
+@@ -3580,6 +3580,7 @@ hk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+          if (reasons) {
+             if (hk_cmd_buffer_end_graphics(cmd)) {
+                cmd->state.barrier_stats.splits++;
++               { extern uint32_t hk_fs_end_barrier_split; p_atomic_inc(&hk_fs_end_barrier_split); }
+                u_foreach_bit(r, reasons)
+                   cmd->state.barrier_stats.reason[r]++;
+             }
+@@ -3630,6 +3631,11 @@ hk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+       if (hk_cdm_record_pipeline_barrier(cmd, pDependencyInfo))
+          hk_cmd_buffer_end_compute(cmd);
+ 
++      {
++         extern uint32_t hk_fs_end_barrier;
++         if (cmd->current_cs.gfx)
++            p_atomic_inc(&hk_fs_end_barrier);
++      }
+       hk_cmd_buffer_end_graphics(cmd);
+       /* On serialized AGX2 queues, the submit wire header preserves full
+        * prefix ordering on both engines; record the barrier's exact stage
+@@ -3692,6 +3698,7 @@ hk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+       if (reasons) {
+          if (hk_cmd_buffer_end_graphics(cmd)) {
+             cmd->state.barrier_stats.splits++;
++               { extern uint32_t hk_fs_end_barrier_split; p_atomic_inc(&hk_fs_end_barrier_split); }
+             u_foreach_bit(r, reasons)
+                cmd->state.barrier_stats.reason[r]++;
+          }
+diff --git a/src/aurora/vulkan/hk_cmd_draw.c b/src/aurora/vulkan/hk_cmd_draw.c
+index aad6bc8f1..16c8d4f01 100644
+--- a/src/aurora/vulkan/hk_cmd_draw.c
++++ b/src/aurora/vulkan/hk_cmd_draw.c
+@@ -7346,6 +7346,10 @@ hk_begin_rendering(VkCommandBuffer commandBuffer,
+                    const VkRenderingInfo *pRenderingInfo)
+ {
+    VK_FROM_HANDLE(hk_cmd_buffer, cmd, commandBuffer);
++   {
++      extern uint32_t hk_fs_begin;
++      p_atomic_inc(&hk_fs_begin);
++   }
+    struct hk_device *dev = hk_cmd_buffer_device(cmd);
+    struct hk_rendering_state *render = &cmd->state.gfx.render;
+ 
+@@ -21391,6 +21395,10 @@ hk_end_graphics_for_draw(struct hk_cmd_buffer *cmd,
+ {
+    if (batch)
+       hk_flush_robust_index_batch(cmd, batch);
++   {
++      extern uint32_t hk_fs_end_draw;
++      p_atomic_inc(&hk_fs_end_draw);
++   }
+    hk_cmd_buffer_end_graphics(cmd);
+ }
+ 
+diff --git a/src/aurora/vulkan/hk_device.c b/src/aurora/vulkan/hk_device.c
+index 323add842..b9d3ac93b 100644
+--- a/src/aurora/vulkan/hk_device.c
++++ b/src/aurora/vulkan/hk_device.c
+@@ -610,7 +610,36 @@ hk_init_vm_status_mirror(struct hk_device *dev)
+    dev->vm_status_mirror.word = word;
+ }
+ 
+-#define HK_CODE_CHUNK_SIZE (1024 * 1024)
++/* DualBootM4 (21-dic): 4 MiB chunks. With 1 MiB chunks a game whose shaders are
++ * several hundred KiB each (CS2) left most of every chunk unused when the next
++ * shader did not fit, and standalone Vulkan's half of the USC window (2 GiB,
++ * 64 KiB of guard per BO) ran out: "Failed to allocate BO VMA ... Shader code",
++ * then vkCreateGraphicsPipelines -> VK_ERROR_OUT_OF_DEVICE_MEMORY. */
++#define HK_CODE_CHUNK_SIZE (4 * 1024 * 1024)
++#ifdef _WIN32
++/* AURORA_CODE_STATS=1: one stderr line every 64 chunks and on every failure. */
++static uint32_t hk_code_chunks, hk_code_oversized, hk_code_failures;
++static uint64_t hk_code_bytes, hk_code_chunk_bytes;
++static void
++hk_code_stats(const char *why, size_t size)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("AURORA_CODE_STATS");
++      on = e != NULL && e[0] == '1';
++   }
++   if (!on)
++      return;
++   fprintf(stderr, "hk-code: %s size=%zu chunks=%u oversized=%u failures=%u "
++                   "code=%llu MiB reserved=%llu MiB\n",
++           why, size, hk_code_chunks, hk_code_oversized, hk_code_failures,
++           (unsigned long long)(hk_code_bytes >> 20),
++           (unsigned long long)(hk_code_chunk_bytes >> 20));
++   fflush(stderr);
++}
++#else
++#define hk_code_stats(why, size) ((void)0)
++#endif
+ #define HK_CODE_ALIGNMENT  256
+ /* Keep a mapped zeroed safety tail at the end of every executable shader BO so
+  * AGX3 USC I-cache / ldshdr_fetch_span prefetch (up to 3x128 B = 384 B) can
+@@ -635,8 +664,17 @@ hk_code_alloc(struct hk_device *dev, size_t size, uint32_t *offset)
+          agx_bo_create(&dev->dev, alloc_size, 0, code_flags, "Shader code");
+       if (!bo || !agx_bo_map(bo)) {
+          agx_bo_unreference(&dev->dev, bo);
++#ifdef _WIN32
++         p_atomic_inc(&hk_code_failures);
++         hk_code_stats("oversized FAILED", size);
++#endif
+          return NULL;
+       }
++#ifdef _WIN32
++      p_atomic_inc(&hk_code_oversized);
++      p_atomic_add(&hk_code_bytes, size);
++      p_atomic_add(&hk_code_chunk_bytes, alloc_size);
++#endif
+       memset((uint8_t *)agx_bo_map(bo) + size, 0, HK_CODE_TAIL_PAD);
+       (void)agx_bo_sync_for_device(bo, size, HK_CODE_TAIL_PAD);
+       *offset = 0;
+@@ -654,6 +692,9 @@ hk_code_alloc(struct hk_device *dev, size_t size, uint32_t *offset)
+       struct agx_bo *bo = heap->chunk;
+       agx_bo_reference(bo);
+       simple_mtx_unlock(&heap->lock);
++#ifdef _WIN32
++      p_atomic_add(&hk_code_bytes, size);
++#endif
+       return bo;
+    }
+    simple_mtx_unlock(&heap->lock);
+@@ -665,8 +706,18 @@ hk_code_alloc(struct hk_device *dev, size_t size, uint32_t *offset)
+                     "Shader code");
+    if (!new_chunk || !agx_bo_map(new_chunk)) {
+       agx_bo_unreference(&dev->dev, new_chunk);
++#ifdef _WIN32
++      p_atomic_inc(&hk_code_failures);
++      hk_code_stats("chunk FAILED", size);
++#endif
+       return NULL;
+    }
++#ifdef _WIN32
++   p_atomic_add(&hk_code_bytes, size);
++   p_atomic_add(&hk_code_chunk_bytes, HK_CODE_CHUNK_SIZE);
++   if ((p_atomic_inc_return(&hk_code_chunks) & 63u) == 0u)
++      hk_code_stats("chunks", size);
++#endif
+    memset((uint8_t *)agx_bo_map(new_chunk) +
+              (HK_CODE_CHUNK_SIZE - HK_CODE_TAIL_PAD),
+           0, HK_CODE_TAIL_PAD);
+diff --git a/src/aurora/vulkan/hk_device_memory.c b/src/aurora/vulkan/hk_device_memory.c
+index 01a7cd110..64647442f 100644
+--- a/src/aurora/vulkan/hk_device_memory.c
++++ b/src/aurora/vulkan/hk_device_memory.c
+@@ -50,7 +50,13 @@
+  * below the reserve every vkAllocateMemory would fail, including ones the
+  * compositor needs. heapBudget leaves out the same reserve.
+  */
++#ifdef _WIN32
++/* DualBootM4: Windows compresses and pages; a 1 GiB physical floor refused
++ * CS2 at its main menu with ~1.7 GiB still available. */
++#define HK_MEMORY_RESERVE_MIN   (256ull << 20)
++#else
+ #define HK_MEMORY_RESERVE_MIN   (1ull << 30)
++#endif
+ #define HK_MEMORY_CHECK_MIN     (1ull << 20)
+ 
+ uint64_t
+@@ -64,6 +70,42 @@ hk_memory_reserve(void)
+    return reserve;
+ }
+ 
++#ifdef _WIN32
++#include <windows.h>
++/* DualBootM4: on Windows, free RAM is not the limit that runs out first.
++ * Every VkDeviceMemory is charged to system commit (RAM + page file), and the
++ * desktop already holds several GiB of it, so CS2 ran commit to ~0 with
++ * physical RAM still free; both 0x116 bugchecks (19/20-dic) happened with
++ * commit nearly exhausted. Report the smaller of free RAM and free commit,
++ * keeping HK_COMMIT_EXTRA of commit beyond the reserve for the KMD, dxgkrnl
++ * and the rest of the desktop. Allocations past that fail with
++ * VK_ERROR_OUT_OF_DEVICE_MEMORY and heapBudget shrinks to match. */
++#define HK_COMMIT_EXTRA (768ull << 20)
++#endif
++
++bool
++hk_os_available_memory(uint64_t *available)
++{
++#ifdef _WIN32
++   MEMORYSTATUSEX st = { .dwLength = sizeof(st) };
++   if (!GlobalMemoryStatusEx(&st))
++      return false;
++   const uint64_t commit = st.ullAvailPageFile > HK_COMMIT_EXTRA
++                              ? st.ullAvailPageFile - HK_COMMIT_EXTRA
++                              : 0;
++   /* DualBootM4 (21-dic): commit only. Free physical RAM dips under the reserve
++    * for moments while Windows pages (CS2 with ~1.4 GiB "free" and 5.8 GiB of
++    * commit left had a 3 MiB DEVICE_LOCAL allocation refused, and the engine's
++    * fallback path ended in a GPU fault). With the local GPU pool most of these
++    * allocations do not even take system RAM. Commit is the limit that cannot
++    * be paged around; physical pressure is the memory manager's to handle. */
++   *available = commit;
++   return true;
++#else
++   return os_get_available_system_memory(available);
++#endif
++}
++
+ static bool
+ hk_system_memory_fits(uint64_t size)
+ {
+@@ -73,7 +115,7 @@ hk_system_memory_fits(uint64_t size)
+       return true;
+ 
+    /* If the kernel does not tell us, only the heap limit applies. */
+-   if (!os_get_available_system_memory(&available))
++   if (!hk_os_available_memory(&available))
+       return true;
+ 
+    const uint64_t reserve = hk_memory_reserve();
+@@ -836,6 +878,21 @@ hk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+       if (!handle_types &&
+           !(type->propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+          flags |= AGX_BO_NO_AMBIENT_CPU_READ | AGX_BO_NO_CONSERVATIVE_WRITE;
++#ifdef _WIN32
++      /* The KMD derives Plan.cpu_visible from the absence of
++       * AGXW_ALLOC_NO_CPU_MAP. A CPU-visible allocation that VidMm backs with
++       * fragmented 4 KiB pages gets a 16 KiB shadow whose GPU writes are never
++       * copied back unless declared in the v6 write set, and every submit that
++       * arms AGXW_SUBMIT_SYNC_EXPLICIT_CPU_SHADOWS re-copies the stale source
++       * pages over it. Private DEVICE_LOCAL-only memory is never vkMapMemory()'d
++       * by the application, so mark it non-CPU-visible unless the device may
++       * write it from the host through VK_EXT_host_image_copy. */
++      if (!handle_types && !wsi_alloc &&
++          !(type->propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
++          !dev->vk.enabled_features.hostImageCopy &&
++          !(mem->vk.alloc_flags & VK_MEMORY_ALLOCATE_ZERO_INITIALIZE_BIT_EXT))
++         flags |= AGX_BO_NO_CPU_MAP;
++#endif
+       /* Pure DEVICE_LOCAL (non-HOST_VISIBLE) private allocations on drm/aurora
+        * are never CPU-mapped and use GPU L2 + SLC write-back caching. External
+        * and WSI scanout allocations always stay uncached. */
+diff --git a/src/aurora/vulkan/hk_device_memory.h b/src/aurora/vulkan/hk_device_memory.h
+index 46e1195ab..134479e8c 100644
+--- a/src/aurora/vulkan/hk_device_memory.h
++++ b/src/aurora/vulkan/hk_device_memory.h
+@@ -158,6 +158,7 @@ bool hk_zclear_device_enabled(const struct hk_device *dev);
+ 
+ /* The free system memory vkAllocateMemory keeps, max(1 GiB, 2% of RAM). */
+ uint64_t hk_memory_reserve(void);
++bool hk_os_available_memory(uint64_t *available);
+ 
+ extern const VkExternalMemoryProperties hk_opaque_fd_mem_props;
+ extern const VkExternalMemoryProperties hk_dma_buf_mem_props;
+diff --git a/src/aurora/vulkan/hk_instance.c b/src/aurora/vulkan/hk_instance.c
+index 27e9ebc81..59e1ddda1 100644
+--- a/src/aurora/vulkan/hk_instance.c
++++ b/src/aurora/vulkan/hk_instance.c
+@@ -294,6 +294,22 @@ hk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+                      }
+                   }
+                }
++
++               /* lld in MinGW mode writes no timestamp and release builds have
++                * no RSDS record, and SizeOfImage is page-rounded: two builds
++                * with different compilers could share a key and reuse stale
++                * shader binaries. Hash the executable sections too. */
++               const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
++               for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
++                  if (!(sec[i].Characteristics & IMAGE_SCN_CNT_CODE))
++                     continue;
++                  uint32_t len = sec[i].Misc.VirtualSize;
++                  if (sec[i].SizeOfRawData < len)
++                     len = sec[i].SizeOfRawData;
++                  if (sec[i].VirtualAddress < img_size &&
++                      len <= img_size - sec[i].VirtualAddress)
++                     _mesa_blake3_update(&blake3_ctx, base + sec[i].VirtualAddress, len);
++               }
+             }
+          }
+       }
+diff --git a/src/aurora/vulkan/hk_physical_device.c b/src/aurora/vulkan/hk_physical_device.c
+index 3326b52fa..91134051c 100644
+--- a/src/aurora/vulkan/hk_physical_device.c
++++ b/src/aurora/vulkan/hk_physical_device.c
+@@ -2613,6 +2613,21 @@ hk_get_sysmem_heap_size(struct hk_physical_device *pdev, uint64_t *allocation_li
+    *allocation_limit = uncapped && heuristic
+                           ? ROUND_DOWN_TO(total_ram_B / 2, 1ull << 20)
+                           : heap;
++#ifdef _WIN32
++   /* DualBootM4: Windows shares this UMA with the desktop and the CPU side of
++    * the game. Advertising (nearly) all of RAM as device-local makes engines
++    * that size their texture pools from the heap/budget (CS2 picked its
++    * highest gpu_mem_level from ~5.5 GiB) exhaust system commit and page.
++    * Advertise a quarter of RAM, like 16 GiB UMA handhelds' 4 GiB VRAM;
++    * HK_SYSMEM still overrides. */
++   {
++      const uint64_t win_cap = ROUND_DOWN_TO(total_ram_B / 4, 1ull << 20);
++      if (win_cap > 0) {
++         *allocation_limit = MIN2(*allocation_limit, win_cap);
++         return MIN2(heap, win_cap);
++      }
++   }
++#endif
+    return heap;
+ }
+ 
+@@ -3472,7 +3487,7 @@ hk_budget_available(struct hk_physical_device *pdev, uint64_t reserve,
+        pdev->budget_sample.available / 2 > reserve) {
+       *available = pdev->budget_sample.available;
+    } else {
+-      ok = os_get_available_system_memory(available);
++      ok = hk_os_available_memory(available);
+       pdev->budget_sample.when_ns = ok ? now : 0;
+       if (ok)
+          pdev->budget_sample.available = *available;
+diff --git a/src/aurora/vulkan/hk_queue.c b/src/aurora/vulkan/hk_queue.c
+index d141ee1cf..f4aa4c80d 100644
+--- a/src/aurora/vulkan/hk_queue.c
++++ b/src/aurora/vulkan/hk_queue.c
+@@ -1575,6 +1575,43 @@ max_commands_per_submit(struct hk_device *dev)
+ /* Version-6 primary-write contract diagnostics to stderr (mesa-stderr.log):
+  * the first refusal of each cause and the first device-lost reason, once per
+  * process. Only reached on a device with dev->dev.primary_write_contract. */
++/* DualBootM4 diagnostics, AURORA_FRAME_STATS=1: every 2 s, one stderr line with how
++ * many render passes the application began, how many control streams were submitted
++ * (VDM = renders, CDM = computes) with their draws, and how many times a pass was
++ * ended early (before a draw, at a pipeline barrier). No thread: printed from submit. */
++uint32_t hk_fs_begin, hk_fs_end_draw, hk_fs_end_barrier, hk_fs_end_barrier_split;
++static uint32_t hk_fs_vdm, hk_fs_cdm, hk_fs_vdm_draws, hk_fs_submits, hk_fs_cmdbufs;
++static int hk_fs_mode;
++static int64_t hk_fs_last;
++
++static void
++hk_frame_stats_tick(uint32_t cmdbufs)
++{
++   if (hk_fs_mode == 0) {
++      const char *e = getenv("AURORA_FRAME_STATS");
++      hk_fs_mode = (e && e[0] == '1') ? 2 : 1;
++      hk_fs_last = os_time_get_nano();
++   }
++   if (hk_fs_mode != 2)
++      return;
++   p_atomic_inc(&hk_fs_submits);
++   p_atomic_add(&hk_fs_cmdbufs, cmdbufs);
++   const int64_t now = os_time_get_nano();
++   const int64_t last = hk_fs_last;
++   if (now - last < 2000000000ll || !__sync_bool_compare_and_swap(&hk_fs_last, last, now))
++      return;
++   const double s = (double)(now - last) / 1e9;
++   fprintf(stderr,
++           "frame-stats: %.1fs begin=%u vdm=%u cdm=%u draws=%u submits=%u cmdbufs=%u "
++           "end_draw=%u end_barrier=%u barrier_split=%u\n",
++           s, p_atomic_xchg(&hk_fs_begin, 0), p_atomic_xchg(&hk_fs_vdm, 0),
++           p_atomic_xchg(&hk_fs_cdm, 0), p_atomic_xchg(&hk_fs_vdm_draws, 0),
++           p_atomic_xchg(&hk_fs_submits, 0), p_atomic_xchg(&hk_fs_cmdbufs, 0),
++           p_atomic_xchg(&hk_fs_end_draw, 0), p_atomic_xchg(&hk_fs_end_barrier, 0),
++           p_atomic_xchg(&hk_fs_end_barrier_split, 0));
++   fflush(stderr);
++}
++
+ static uint32_t hk_v6_causes_logged;
+ static uint32_t hk_v6_lost_logged;
+ 
+@@ -7413,6 +7450,12 @@ check_ts_aliases:
+    if (extra_bo_count && track_completion && !dev->dev.is_virtio) {
+       unsigned chunks =
+          1 + (post_strip_command_count - 1) / max_commands_per_submit(dev);
++      /* DualBootM4: with the v6 write contract the submit loop also splits
++       * chunks by primary-write pages, so 1 + (n-1)/max can undercount and
++       * hk_cmd_pending_signal() would read past signals[] (handle 0, EINVAL).
++       * One signal per command bounds it; unused signals are recycled. */
++      if (dev->dev.primary_write_contract)
++         chunks = MAX2(chunks, post_strip_command_count);
+       VkResult pin_result = hk_cmd_pending_begin(
+          dev, chunks, extra_bos, extra_bo_count, queue, &done_cache->valid,
+          &done_cache->point, done_cache->reaped, &pending);
+@@ -8250,8 +8293,14 @@ check_ts_aliases:
+             util_dynarray_append(payload, header);
+             util_dynarray_append_array(payload, uint8_t, &cmd, header.size);
+             nr_cdm++;
++            if (hk_fs_mode == 2)
++               p_atomic_inc(&hk_fs_cdm);
+          } else {
+             assert(cs->type == HK_CS_VDM);
++            if (hk_fs_mode == 2) {
++               p_atomic_inc(&hk_fs_vdm);
++               p_atomic_add(&hk_fs_vdm_draws, cs->stats.cmds);
++            }
+             perf_debug(cmdbuf,
+                        "%u: Submitting VDM with %u API draws, %u draws, "
+                        "robust_index_draws=%u robust_index_dispatches=%u "
+@@ -16787,6 +16836,8 @@ hk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+    struct hk_queue *queue = container_of(vk_queue, struct hk_queue, vk);
+    struct hk_device *dev = hk_queue_device(queue);
+ 
++   hk_frame_stats_tick(submit->command_buffer_count);
++
+    if (vk_device_is_lost_no_report(&dev->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
+diff --git a/src/aurora/vulkan/hk_wsi.c b/src/aurora/vulkan/hk_wsi.c
+index 05148ee5d..7701cd128 100644
+--- a/src/aurora/vulkan/hk_wsi.c
++++ b/src/aurora/vulkan/hk_wsi.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #include "hk_wsi.h"
++#include "util/os_misc.h"
+ #include "hk_device.h"
+ #include "hk_entrypoints.h"
+ #include "hk_memory_budget.h"
+@@ -157,7 +158,11 @@ hk_init_wsi(struct hk_physical_device *pdev)
+     * D3DKMT adapters; the G18 render node has no WDDM/KMT shared handles. */
+    struct wsi_device_options wsi_options = {
+       .sw_device = false,
+-      .win32_d3d11_dxgi = !pdev->g18,
++      /* DualBootM4: the M4 adapter is render-only (no scanout); a DXGI
++       * swapchain on it never reaches the display adapter, so present through
++       * the GDI copy path unless HK_WSI_DXGI=1. */
++      .win32_d3d11_dxgi = !pdev->g18 && os_get_option("HK_WSI_DXGI") != NULL &&
++                          os_get_option("HK_WSI_DXGI")[0] == '1',
+    };
+ #else
+    struct wsi_device_options wsi_options = {.sw_device = false};
+diff --git a/src/aurora/vulkan/meson.build b/src/aurora/vulkan/meson.build
+index af22e6678..bbc5408d3 100644
+--- a/src/aurora/vulkan/meson.build
++++ b/src/aurora/vulkan/meson.build
+@@ -1141,7 +1141,7 @@ libhk = static_library(
+   ],
+   include_directories : host_machine.system() == 'windows'
+     ? [
+-        inc_gallium,
++        libasahi_lib_inc_win, inc_gallium,
+         inc_gallium_aux,
+         inc_include,
+         inc_src,
+diff --git a/src/compiler/clc/mesa_clc.c b/src/compiler/clc/mesa_clc.c
+index 6b910ed34..8a39bff98 100644
+--- a/src/compiler/clc/mesa_clc.c
++++ b/src/compiler/clc/mesa_clc.c
+@@ -185,7 +185,7 @@ main(int argc, char **argv)
+       return 1;
+    }
+ 
+-   FILE *fp = fopen(outfile, "w");
++   FILE *fp = fopen(outfile, "wb");
+    fwrite(final_spirv.data, final_spirv.size, 1, fp);
+    fclose(fp);
+ 
+diff --git a/src/gallium/frontends/aurora_d3d11/aurora_adapter.c b/src/gallium/frontends/aurora_d3d11/aurora_adapter.c
+index 124474953..eddbca3bc 100644
+--- a/src/gallium/frontends/aurora_d3d11/aurora_adapter.c
++++ b/src/gallium/frontends/aurora_d3d11/aurora_adapter.c
+@@ -43,6 +43,10 @@ static bool g_kmd_sw_all = false;
+ static bool g_kmd_sw_present = false;
+ static bool g_adapter_identity_seen = false;
+ static WCHAR g_log_path[MAX_PATH];
++/* DualBootM4: AgxwFirstDrawExes (REG_SZ, ';'-separated basenames) narrows
++ * AgxwFirstDrawAll to named programs. Unreadable (sandboxed) = not listed. */
++static WCHAR g_exes[1024];
++static bool g_exes_set = false;
+ static bool g_verbose_log = false;
+ static SRWLOCK g_log_lock = SRWLOCK_INIT;
+ static volatile LONG g_log_lines = 0;
+@@ -197,6 +201,10 @@ gate_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
+    g_sw_all     = read_reg_switch(key, L"AgxwFirstDrawAll");
+    g_sw_present = read_reg_switch(key, L"AgxwFirstDrawPresent");
+ 
++   DWORD esz = sizeof(g_exes);
++   g_exes_set = RegGetValueW(key, NULL, L"AgxwFirstDrawExes", RRF_RT_REG_SZ, NULL,
++                             g_exes, &esz) == ERROR_SUCCESS;
++
+    DWORD lsz = sizeof(g_log_path);
+    if (RegGetValueW(key, NULL, L"AgxwFirstDrawLog", RRF_RT_REG_SZ, NULL,
+                     g_log_path, &lsz) != ERROR_SUCCESS)
+@@ -296,6 +304,27 @@ gate_admit_current_process(const struct aurora_adapter *adapter)
+    if (wstr_basename_ieq(img, len, "dwm.exe")) {
+       return sw_umd;
+    }
++   if (sw_all)
++      gate_ensure_loaded();
++   if (sw_all && g_exes_set) {
++      const WCHAR *base = img;
++      for (DWORD i = 0; i < len; i++)
++         if (img[i] == L'\\' || img[i] == L'/')
++            base = img + i + 1;
++      size_t bl = wcslen(base);
++      const WCHAR *p = g_exes;
++      while (*p) {
++         const WCHAR *q = p;
++         while (*q && *q != L';')
++            q++;
++         if ((size_t)(q - p) == bl && _wcsnicmp(p, base, bl) == 0)
++            return true;
++         p = *q ? q + 1 : q;
++      }
++      return false;
++   }
++   if (sw_all && !g_gate_key_open)
++      return false;
+    return sw_all;
+ }
+ 
+diff --git a/src/gallium/frontends/aurora_d3d11/aurora_resource.c b/src/gallium/frontends/aurora_d3d11/aurora_resource.c
+index 76c5f7527..f245d0030 100644
+--- a/src/gallium/frontends/aurora_d3d11/aurora_resource.c
++++ b/src/gallium/frontends/aurora_d3d11/aurora_resource.c
+@@ -36,6 +36,9 @@ is_direct_scanout_candidate(const D3D11DDIARG_CREATERESOURCE *args,
+           args->Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+ }
+ 
++/* d3d10umddi.h: D3DWDDM1_3DDI_RESOURCE_MISC_CROSS_ADAPTER.  A surface DXGI shares
++ * with the adapter that owns the monitor (hybrid present on a render-only GPU). */
++#define AURORA_RESOURCE_MISC_CROSS_ADAPTER 0x00002000u
+ static HRESULT
+ allocate_runtime_surface(struct aurora_device *dev,
+                          D3D10DDI_HRTRESOURCE hRTResource,
+@@ -1017,6 +1020,8 @@ aurora_CreateResource(D3D10DDI_HDEVICE hDevice,
+       (pArgs->BindFlags & D3D10_DDI_BIND_PRESENT) != 0u ||
+       (pArgs->MiscFlags & D3DWDDM2_0DDI_RESOURCE_MISC_DISPLAYABLE_SURFACE) != 0u;
+    bool is_primary = (pArgs->pPrimaryDesc != NULL);
++   bool is_cross_adapter =
++      (pArgs->MiscFlags & AURORA_RESOURCE_MISC_CROSS_ADAPTER) != 0u;
+    bool direct_scanout = is_direct_scanout_candidate(pArgs, r->width, r->height);
+    /* Only native-mode BGRA 1x surfaces can be handed to KMD/DCP as hardware
+     * scanout primaries. Other pPrimaryDesc requests (e.g. R8G8B8A8_UNORM,
+@@ -1048,12 +1053,19 @@ aurora_CreateResource(D3D10DDI_HDEVICE hDevice,
+          alloc_flags |= AURORA_AGXW_ALLOC_PRIMARY |
+                         AURORA_AGXW_ALLOC_DIRECT_SCANOUT |
+                         AURORA_AGXW_ALLOC_NO_CPU_MAP;
+-      } else if (((r->width * bpp) & 15u) != 0u) {
+-         /* AGX linear texture strides must be 16-byte aligned (ail_initialize_linear). */
++      } else if (is_cross_adapter || ((r->width * bpp) & 15u) != 0u) {
++         /* AGX linear texture strides must be 16-byte aligned (ail_initialize_linear).
++          * A cross-adapter surface is read by another adapter's driver, so it
++          * uses the layout Windows fixes for both sides: 128-byte pitch
++          * (D3DKMT_CROSS_ADAPTER_RESOURCE_PITCH_ALIGNMENT) and, below, a
++          * four-row height (D3DKMT_CROSS_ADAPTER_RESOURCE_HEIGHT_ALIGNMENT). */
+          alloc_flags |= AURORA_AGXW_ALLOC_PITCH_ALIGN128;
+       }
+       uint32_t row_bytes = aurora_agxw_alloc_pitch_bpp(r->width, bpp, alloc_flags);
+-      uint64_t used_bytes = (uint64_t)row_bytes * (uint64_t)r->height;
++      uint64_t alloc_rows = is_cross_adapter
++                               ? (((uint64_t)r->height + 3u) & ~(uint64_t)3u)
++                               : (uint64_t)r->height;
++      uint64_t used_bytes = (uint64_t)row_bytes * alloc_rows;
+       uint64_t alloc_size = (used_bytes + AURORA_AGXW_WDDM_LARGE_PAGE_MASK) &
+                             ~AURORA_AGXW_WDDM_LARGE_PAGE_MASK;
+       if (alloc_size == 0u)
+@@ -1098,10 +1110,11 @@ aurora_CreateResource(D3D10DDI_HDEVICE hDevice,
+                        (unsigned)row_bytes, (unsigned long long)alloc_size);
+          } else {
+             aurora_unlock(dev);
+-            aurora_log_err("CreateResource: runtime AllocateCb FAILED hr=0x%08lx %ux%u primary=%u direct=%u flags=0x%x fmt=%u",
++            aurora_log_err("CreateResource: runtime AllocateCb FAILED hr=0x%08lx %ux%u primary=%u direct=%u flags=0x%x fmt=%u bind=0x%x misc=0x%x usage=%u",
+                            (unsigned long)hr, (unsigned)r->width, (unsigned)r->height,
+                            km_primary ? 1u : 0u, direct_scanout ? 1u : 0u,
+-                           (unsigned)alloc_flags, (unsigned)r->dxgi_format);
++                           (unsigned)alloc_flags, (unsigned)r->dxgi_format,
++                           (unsigned)r->bind_flags, (unsigned)r->misc_flags, (unsigned)r->usage);
+             aurora_set_error(dev, FAILED(hr) ? hr : E_OUTOFMEMORY);
+             return;
+          }
+diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
+index bd67822b0..d7aa0ebef 100644
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -37,6 +37,10 @@
+ #include <string.h>
+ 
+ #include "util/crc32.h"
++#include "util/detect_arch.h"
++#include "util/disk_cache_os.h"
++#include "util/hash_table.h"
++#include "util/log.h"
+ #include "util/mesa-blake3.h"
+ #include "util/ralloc.h"
+ #include "util/u_atomic.h"
+@@ -60,6 +64,12 @@ struct win_cache_header {
+ struct disk_cache {
+    WCHAR root_dir[MAX_PATH];
+    bool has_disk;
++   uint64_t max_size;
++   bool show_stats;
++   unsigned hits, misses;
++   simple_mtx_t in_flight_lock;
++   bool in_flight_lock_initialized;
++   struct hash_table *in_flight_table;
+    SRWLOCK queue_lock;
+    struct util_queue cache_queue;
+    bool queue_init;
+@@ -69,285 +79,69 @@ struct disk_cache {
+    disk_cache_get_cb blob_get_cb;
+ };
+ 
+-struct win_put_job {
++struct disk_cache_put_job {
+    struct disk_cache *cache;
+    cache_key key;
+    void *data;
+    size_t size;
+    bool free_data;
++   bool cancelled;
+ };
+ 
+-static bool
+-win_cache_disabled(void)
+-{
+-   const char *v = getenv("MESA_SHADER_CACHE_DISABLE");
+-   if (v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0))
+-      return true;
+-   v = getenv("MESA_GLSL_CACHE_DISABLE");
+-   if (v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0))
+-      return true;
+-   return false;
+-}
+-
+-static PSECURITY_DESCRIPTOR
+-win_create_shared_dir_sd(void)
+-{
+-   typedef BOOL (WINAPI *pfn_convert_sddl_t)(LPCWSTR, DWORD, PSECURITY_DESCRIPTOR *, PULONG);
+-   HMODULE adv = GetModuleHandleW(L"advapi32.dll");
+-   if (!adv)
+-      adv = LoadLibraryW(L"advapi32.dll");
+-   if (!adv)
+-      return NULL;
+-   pfn_convert_sddl_t conv =
+-      (pfn_convert_sddl_t)(void *)GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
+-   if (!conv)
+-      return NULL;
+-   /* Grant SYSTEM, Administrators, Authenticated Users, ALL APPLICATION
+-    * PACKAGES (AC / UWP / WinUI 3), and ALL RESTRICTED APPLICATION PACKAGES
+-    * (LPAC / Chromium / Edge GPU sandbox) inherited full access so sandboxed
+-    * processes share the ProgramData shader cache with DWM. */
+-   PSECURITY_DESCRIPTOR sd = NULL;
+-   if (!conv(L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;AU)(A;OICI;FA;;;AC)(A;OICI;FA;;;S-1-15-2-2)",
+-             1 /* SDDL_REVISION_1 */, &sd, NULL))
+-      return NULL;
+-   return sd;
+-}
+-
+-static void
+-win_apply_shared_dir_dacl(const WCHAR *dir, PSECURITY_DESCRIPTOR sd)
+-{
+-   if (!dir || !sd)
+-      return;
+-   typedef BOOL (WINAPI *pfn_get_sd_dacl_t)(PSECURITY_DESCRIPTOR, LPBOOL, PACL *, LPBOOL);
+-   typedef BOOL (WINAPI *pfn_str_to_sid_t)(LPCWSTR, PSID *);
+-   typedef DWORD (WINAPI *pfn_get_named_sec_t)(LPCWSTR, DWORD, SECURITY_INFORMATION, PSID *, PSID *, PACL *, PACL *, PSECURITY_DESCRIPTOR *);
+-   typedef DWORD (WINAPI *pfn_set_named_sec_t)(LPWSTR, DWORD, SECURITY_INFORMATION, PSID, PSID, PACL, PACL);
+-   typedef BOOL (WINAPI *pfn_get_acl_info_t)(PACL, LPVOID, DWORD, ACL_INFORMATION_CLASS);
+-   typedef BOOL (WINAPI *pfn_get_ace_t)(PACL, DWORD, LPVOID *);
+-   typedef BOOL (WINAPI *pfn_equal_sid_t)(PSID, PSID);
+-
+-   HMODULE adv = GetModuleHandleW(L"advapi32.dll");
+-   if (!adv)
+-      adv = LoadLibraryW(L"advapi32.dll");
+-   if (!adv)
+-      return;
+-
+-   pfn_get_sd_dacl_t get_sd_dacl =
+-      (pfn_get_sd_dacl_t)(void *)GetProcAddress(adv, "GetSecurityDescriptorDacl");
+-   pfn_set_named_sec_t set_named =
+-      (pfn_set_named_sec_t)(void *)GetProcAddress(adv, "SetNamedSecurityInfoW");
+-   if (!get_sd_dacl || !set_named)
+-      return;
+-
+-   /* Avoid re-walking the cache tree on every launch when the leaf directory's
+-    * DACL already carries an inheritable LPAC (S-1-15-2-2) allow ACE. */
+-   pfn_get_named_sec_t get_named =
+-      (pfn_get_named_sec_t)(void *)GetProcAddress(adv, "GetNamedSecurityInfoW");
+-   pfn_str_to_sid_t str_to_sid =
+-      (pfn_str_to_sid_t)(void *)GetProcAddress(adv, "ConvertStringSidToSidW");
+-   pfn_get_acl_info_t get_acl_info =
+-      (pfn_get_acl_info_t)(void *)GetProcAddress(adv, "GetAclInformation");
+-   pfn_get_ace_t get_ace =
+-      (pfn_get_ace_t)(void *)GetProcAddress(adv, "GetAce");
+-   pfn_equal_sid_t equal_sid =
+-      (pfn_equal_sid_t)(void *)GetProcAddress(adv, "EqualSid");
+-
+-   if (get_named && str_to_sid && get_acl_info && get_ace && equal_sid) {
+-      PSID lpac_sid = NULL;
+-      if (str_to_sid(L"S-1-15-2-2", &lpac_sid) && lpac_sid) {
+-         PACL cur_dacl = NULL;
+-         PSECURITY_DESCRIPTOR cur_sd = NULL;
+-         bool has_lpac = false;
+-         if (get_named(dir, 1 /* SE_FILE_OBJECT */, DACL_SECURITY_INFORMATION,
+-                       NULL, NULL, &cur_dacl, NULL, &cur_sd) == ERROR_SUCCESS &&
+-             cur_dacl) {
+-            ACL_SIZE_INFORMATION info;
+-            if (get_acl_info(cur_dacl, &info, sizeof(info), AclSizeInformation)) {
+-               for (DWORD i = 0; i < info.AceCount; ++i) {
+-                  LPVOID ace = NULL;
+-                  if (!get_ace(cur_dacl, i, &ace) || !ace)
+-                     continue;
+-                  ACE_HEADER *hdr = (ACE_HEADER *)ace;
+-                  if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE &&
+-                      (hdr->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) ==
+-                         (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) {
+-                     ACCESS_ALLOWED_ACE *allow = (ACCESS_ALLOWED_ACE *)ace;
+-                     if (equal_sid((PSID)&allow->SidStart, lpac_sid)) {
+-                        has_lpac = true;
+-                        break;
+-                     }
+-                  }
+-               }
+-            }
+-         }
+-         if (cur_sd)
+-            LocalFree(cur_sd);
+-         LocalFree(lpac_sid);
+-         if (has_lpac)
+-            return;
+-      }
+-   }
+-
+-   BOOL dacl_present = FALSE;
+-   BOOL dacl_defaulted = FALSE;
+-   PACL new_dacl = NULL;
+-   if (!get_sd_dacl(sd, &dacl_present, &new_dacl, &dacl_defaulted) ||
+-       !dacl_present || !new_dacl)
+-      return;
+-
+-   WCHAR mut_dir[MAX_PATH];
+-   size_t len = wcslen(dir);
+-   if (len == 0 || len >= MAX_PATH)
+-      return;
+-   memcpy(mut_dir, dir, (len + 1) * sizeof(WCHAR));
+-   /* SetNamedSecurityInfoW propagates inheritable (OICI) ACEs to existing
+-    * child 00..ff bucket directories and cache files on upgraded installs. */
+-   (void)set_named(mut_dir, 1 /* SE_FILE_OBJECT */, DACL_SECURITY_INFORMATION,
+-                   NULL, NULL, new_dacl, NULL);
+-}
++/* Share the pending-write table with the POSIX backend. */
++static void disk_cache_in_flight_init(struct disk_cache *cache);
++static void disk_cache_in_flight_fini(struct disk_cache *cache);
++static void disk_cache_in_flight_add(struct disk_cache *cache,
++                                     struct disk_cache_put_job *job);
++static void disk_cache_in_flight_remove_job(struct disk_cache *cache,
++                                            struct disk_cache_put_job *job);
++static void disk_cache_in_flight_remove_key(struct disk_cache *cache,
++                                            const cache_key key);
++static void *disk_cache_in_flight_get(struct disk_cache *cache,
++                                      const cache_key key, size_t *size);
+ 
+ static bool
+-win_mkdir_recursive_sa(const WCHAR *dir, LPSECURITY_ATTRIBUTES sa)
+-{
+-   WCHAR tmp[MAX_PATH];
+-   size_t len = wcslen(dir);
+-   if (len == 0 || len >= MAX_PATH)
+-      return false;
+-   memcpy(tmp, dir, (len + 1) * sizeof(WCHAR));
+-   for (size_t i = 0; i < len; ++i) {
+-      if (tmp[i] == L'/')
+-         tmp[i] = L'\\';
+-   }
+-   for (size_t i = 3; i < len; ++i) {
+-      if (tmp[i] == L'\\') {
+-         tmp[i] = L'\0';
+-         CreateDirectoryW(tmp, sa);
+-         tmp[i] = L'\\';
+-      }
+-   }
+-   if (CreateDirectoryW(tmp, sa))
+-      return true;
+-   DWORD err = GetLastError();
+-   if (err == ERROR_ALREADY_EXISTS) {
+-      DWORD attr = GetFileAttributesW(tmp);
+-      if ((attr != INVALID_FILE_ATTRIBUTES) && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+-         /* Only update the leaf cache directory DACL (never parent system dirs
+-          * like C:\ProgramData). */
+-         if (sa && sa->lpSecurityDescriptor)
+-            win_apply_shared_dir_dacl(tmp, sa->lpSecurityDescriptor);
+-         return true;
+-      }
+-   }
+-   return false;
+-}
+-
+-static bool
+-win_mkdir_recursive(const WCHAR *dir)
+-{
+-   return win_mkdir_recursive_sa(dir, NULL);
+-}
+-
+-static bool
+-win_dir_writable_ex(const WCHAR *dir, bool shared_appcontainer)
+-{
+-   PSECURITY_DESCRIPTOR sd = shared_appcontainer ? win_create_shared_dir_sd() : NULL;
+-   SECURITY_ATTRIBUTES sa;
+-   LPSECURITY_ATTRIBUTES psa = NULL;
+-   if (sd) {
+-      sa.nLength = sizeof(sa);
+-      sa.lpSecurityDescriptor = sd;
+-      sa.bInheritHandle = FALSE;
+-      psa = &sa;
+-   }
+-   bool created = win_mkdir_recursive_sa(dir, psa);
+-   if (sd)
+-      LocalFree(sd);
+-   if (!created)
+-      return false;
+-   WCHAR probe[MAX_PATH];
+-   int n = _snwprintf(probe, MAX_PATH, L"%ls\\.probe_%lu_%lu",
+-                      dir, (unsigned long)GetCurrentProcessId(),
+-                      (unsigned long)GetCurrentThreadId());
+-   if (n <= 0 || n >= MAX_PATH)
+-      return false;
+-   HANDLE h = CreateFileW(probe, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+-                          NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+-   if (h == INVALID_HANDLE_VALUE)
+-      return false;
+-   CloseHandle(h);
+-   return true;
+-}
+-
+-static bool
+-win_dir_writable(const WCHAR *dir)
++win_cache_disabled(void)
+ {
+-   return win_dir_writable_ex(dir, false);
++#ifdef SHADER_CACHE_DISABLE_BY_DEFAULT
++   bool disabled = true;
++#else
++   bool disabled = false;
++#endif
++   const char *option = os_get_option("MESA_SHADER_CACHE_DISABLE") ?
++      "MESA_SHADER_CACHE_DISABLE" : "MESA_GLSL_CACHE_DISABLE";
++   return debug_get_bool_option(option, disabled) ||
++          debug_get_bool_option("MESA_GLSL_DISABLE_IO_OPT", false) ||
++          !debug_get_bool_option("MESA_DISK_CACHE_MULTI_FILE", true);
+ }
+ 
+-static bool
+-win_pick_cache_dir(WCHAR out[MAX_PATH], const char *custom_name)
++static uint64_t
++win_cache_max_size(void)
+ {
+-   const WCHAR *leaf = L"AuroraShaderCache";
+-   WCHAR custom_w[96];
+-   if (custom_name && custom_name[0]) {
+-      int cn = MultiByteToWideChar(CP_UTF8, 0, custom_name, -1, custom_w, 96);
+-      if (cn > 1)
+-         leaf = custom_w;
+-   }
+-
+-   WCHAR env_dir[MAX_PATH];
+-   DWORD n = GetEnvironmentVariableW(L"MESA_SHADER_CACHE_DIR", env_dir, MAX_PATH);
+-   if (n > 0 && n < MAX_PATH - 40) {
+-      if (win_dir_writable(env_dir)) {
+-         wcscpy(out, env_dir);
+-         return true;
+-      }
+-   }
+-
+-   /* Prefer %LOCALAPPDATA% for normal user apps; fall back to
+-    * C:\ProgramData\AuroraSilicon\<leaf> for system/DWM and AppContainer apps
+-    * (with ALL APPLICATION PACKAGES ACL so UWP/WinUI 3 share the cache), and
+-    * finally to GetTempPathW() which Windows automatically redirects to
+-    * Packages\<PFN>\AC\Temp inside AppContainers. */
+-   n = GetEnvironmentVariableW(L"LOCALAPPDATA", env_dir, MAX_PATH);
+-   if (n > 0 && n < MAX_PATH - 64) {
+-      WCHAR cand[MAX_PATH];
+-      int wn = _snwprintf(cand, MAX_PATH, L"%ls\\%ls", env_dir, leaf);
+-      if (wn > 0 && wn < MAX_PATH - 80 && win_dir_writable(cand)) {
+-         wcscpy(out, cand);
+-         return true;
+-      }
+-   }
+-
+-   WCHAR progdata[MAX_PATH];
+-   n = GetEnvironmentVariableW(L"ProgramData", progdata, MAX_PATH);
+-   if (n > 0 && n < MAX_PATH - 80) {
+-      WCHAR cand[MAX_PATH];
+-      int wn = _snwprintf(cand, MAX_PATH, L"%ls\\AuroraSilicon\\%ls", progdata, leaf);
+-      if (wn > 0 && wn < MAX_PATH - 80 && win_dir_writable_ex(cand, true)) {
+-         wcscpy(out, cand);
+-         return true;
+-      }
+-   }
+-
+-   if (win_dir_writable_ex(L"C:\\ProgramData\\AuroraSilicon\\ShaderCache", true)) {
+-      wcscpy(out, L"C:\\ProgramData\\AuroraSilicon\\ShaderCache");
+-      return true;
+-   }
+-
+-   WCHAR temp_dir[MAX_PATH];
+-   n = GetTempPathW(MAX_PATH, temp_dir);
+-   if (n > 0 && n < MAX_PATH - 80) {
+-      while (n > 0 && (temp_dir[n - 1] == L'\\' || temp_dir[n - 1] == L'/'))
+-         temp_dir[--n] = L'\0';
+-      WCHAR cand[MAX_PATH];
+-      int wn = _snwprintf(cand, MAX_PATH, L"%ls\\%ls", temp_dir, leaf);
+-      if (wn > 0 && wn < MAX_PATH - 80 && win_dir_writable(cand)) {
+-         wcscpy(out, cand);
+-         return true;
+-      }
++   const uint64_t gb = 1ull << 30;
++   const char *value = os_get_option("MESA_SHADER_CACHE_MAX_SIZE");
++   if (!value)
++      value = os_get_option("MESA_GLSL_CACHE_MAX_SIZE");
++#ifdef MESA_SHADER_CACHE_MAX_SIZE
++   if (!value)
++      value = MESA_SHADER_CACHE_MAX_SIZE;
++#endif
++   if (!value || *value < '0' || *value > '9')
++      return gb;
++
++   char *end;
++   uint64_t count = strtoull(value, &end, 10);
++   if (!count || (*end && end[1]))
++      return gb;
++
++   unsigned shift;
++   switch (*end) {
++   case 'k': case 'K': shift = 10; break;
++   case 'm': case 'M': shift = 20; break;
++   case 'g': case 'G': case 0: shift = 30; break;
++   default: return gb;
+    }
+-   return false;
++   return count <= (UINT64_MAX >> shift) ? count << shift : gb;
+ }
+ 
+ static bool
+@@ -362,15 +156,20 @@ win_key_path(const struct disk_cache *cache, const cache_key key,
+    }
+    khex[CACHE_KEY_SIZE * 2] = L'\0';
+ 
+-   if (bucket_out) {
+-      int bn = _snwprintf(bucket_out, MAX_PATH, L"%ls\\%lc%lc",
+-                          cache->root_dir, khex[0], khex[1]);
+-      if (bn <= 0 || bn >= MAX_PATH)
++   WCHAR *bucket = bucket_out ? bucket_out : file_out;
++   int bn = _snwprintf(bucket, MAX_PATH, L"%ls\\%lc%lc",
++                       cache->root_dir, khex[0], khex[1]);
++   if (bn <= 0 || bn >= MAX_PATH)
++      return false;
++   if (!bucket_out) {
++      DWORD attrs = GetFileAttributesW(bucket);
++      if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
++          (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+          return false;
+    }
+    int fn = _snwprintf(file_out, MAX_PATH, L"%ls\\%lc%lc\\%ls.bin",
+                        cache->root_dir, khex[0], khex[1], khex + 2);
+-   return fn > 0 && fn < MAX_PATH - 32;
++   return fn > 0 && fn < MAX_PATH - 4;
+ }
+ 
+ static bool
+@@ -408,7 +207,7 @@ win_cache_put_exec(void *job, void *gdata, int thread_index)
+ {
+    (void)gdata;
+    (void)thread_index;
+-   struct win_put_job *j = (struct win_put_job *)job;
++   struct disk_cache_put_job *j = job;
+    struct disk_cache *cache = j->cache;
+ 
+    if (cache->blob_put_cb) {
+@@ -421,11 +220,12 @@ win_cache_put_exec(void *job, void *gdata, int thread_index)
+    WCHAR bucket[MAX_PATH], dst_path[MAX_PATH], tmp_path[MAX_PATH];
+    if (!win_key_path(cache, j->key, bucket, dst_path))
+       return;
+-   CreateDirectoryW(bucket, NULL);
++   const uint64_t bytes = sizeof(struct win_cache_header) +
++                          cache->driver_keys_blob_size + j->size;
++   if (bytes > cache->max_size || !disk_cache_win_mkdir(bucket))
++      return;
+ 
+-   int tn = _snwprintf(tmp_path, MAX_PATH, L"%ls.%lu.%lu.tmp",
+-                       dst_path, (unsigned long)GetCurrentProcessId(),
+-                       (unsigned long)GetCurrentThreadId());
++   int tn = _snwprintf(tmp_path, MAX_PATH, L"%ls.tmp", dst_path);
+    if (tn <= 0 || tn >= MAX_PATH)
+       return;
+ 
+@@ -437,23 +237,35 @@ win_cache_put_exec(void *job, void *gdata, int thread_index)
+    hdr.crc32 = util_hash_crc32(j->data, j->size);
+    hdr.reserved = 0u;
+ 
+-   HANDLE h = CreateFileW(tmp_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+-                          FILE_ATTRIBUTE_NORMAL, NULL);
+-   if (h == INVALID_HANDLE_VALUE)
++   /* Keep the directory lock through close, rename and size accounting.
++    * A leftover temporary under this lock belongs to a dead writer. */
++   HANDLE index = disk_cache_win_lock(cache->root_dir);
++   if (index == INVALID_HANDLE_VALUE)
+       return;
+ 
+-   bool ok = win_write_all(h, &hdr, sizeof(hdr)) &&
+-             (cache->driver_keys_blob_size == 0 ||
+-              win_write_all(h, cache->driver_keys_blob, cache->driver_keys_blob_size)) &&
+-             win_write_all(h, j->data, j->size);
+-   CloseHandle(h);
++   /* A newer job or remove may have overtaken us while waiting. */
++   if (p_atomic_read(&j->cancelled)) {
++      disk_cache_win_unlock(index);
++      return;
++   }
+ 
+-   if (ok) {
+-      if (!MoveFileExW(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING))
++   HANDLE h = CreateFileW(tmp_path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
++                          FILE_ATTRIBUTE_NORMAL, NULL);
++   if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_EXISTS &&
++       DeleteFileW(tmp_path))
++      h = CreateFileW(tmp_path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
++                      FILE_ATTRIBUTE_NORMAL, NULL);
++
++   if (h != INVALID_HANDLE_VALUE) {
++      bool ok = win_write_all(h, &hdr, sizeof(hdr)) &&
++                win_write_all(h, cache->driver_keys_blob, cache->driver_keys_blob_size) &&
++                win_write_all(h, j->data, j->size);
++      if (!CloseHandle(h) || !ok ||
++          !disk_cache_win_update(index, cache->root_dir, dst_path, tmp_path,
++                                 bytes, cache->max_size))
+          DeleteFileW(tmp_path);
+-   } else {
+-      DeleteFileW(tmp_path);
+    }
++   disk_cache_win_unlock(index);
+ }
+ 
+ static void
+@@ -461,7 +273,8 @@ win_cache_put_cleanup(void *job, void *gdata, int thread_index)
+ {
+    (void)gdata;
+    (void)thread_index;
+-   struct win_put_job *j = (struct win_put_job *)job;
++   struct disk_cache_put_job *j = job;
++   disk_cache_in_flight_remove_job(j->cache, j);
+    if (j->free_data)
+       free(j->data);
+    free(j);
+@@ -491,7 +304,6 @@ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
+                          uint64_t driver_flags, const char *cache_dir_name,
+                          uint32_t max_size)
+ {
+-   (void)max_size;
+    if (win_cache_disabled())
+       return NULL;
+ 
+@@ -504,9 +316,13 @@ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
+    const char *drv = driver_id ? driver_id : "";
+    size_t gpu_sz = strlen(gpu) + 1;
+    size_t drv_sz = strlen(drv) + 1;
+-   uint8_t ver = 1;
++   /* Both Windows targets use 64-bit pointers. Distinguish them even
++    * when reproducible builds have identical timestamps and driver IDs. */
++   uint8_t ver = 2;
++   uint8_t arm64 = DETECT_ARCH_AARCH64;
+    uint8_t ptr_sz = (uint8_t)sizeof(void *);
+-   size_t blob_sz = sizeof(ver) + sizeof(ptr_sz) + gpu_sz + drv_sz + sizeof(driver_flags);
++   size_t blob_sz = sizeof(ver) + sizeof(arm64) + sizeof(ptr_sz) +
++                    gpu_sz + drv_sz + sizeof(driver_flags);
+    cache->driver_keys_blob = ralloc_size(cache, blob_sz);
+    if (!cache->driver_keys_blob) {
+       ralloc_free(cache);
+@@ -514,13 +330,17 @@ disk_cache_create_custom(const char *gpu_name, const char *driver_id,
+    }
+    uint8_t *p = cache->driver_keys_blob;
+    *p++ = ver;
++   *p++ = arm64;
+    *p++ = ptr_sz;
+    memcpy(p, gpu, gpu_sz); p += gpu_sz;
+    memcpy(p, drv, drv_sz); p += drv_sz;
+    memcpy(p, &driver_flags, sizeof(driver_flags));
+    cache->driver_keys_blob_size = blob_sz;
+ 
+-   cache->has_disk = win_pick_cache_dir(cache->root_dir, cache_dir_name);
++   cache->max_size = max_size ? max_size : win_cache_max_size();
++   cache->show_stats = debug_get_bool_option("MESA_SHADER_CACHE_SHOW_STATS", false);
++   cache->has_disk = disk_cache_win_init(cache->root_dir, cache_dir_name);
++   disk_cache_in_flight_init(cache);
+    /* Defer cache_queue thread creation until the first disk_cache_put() so
+     * read-only tools (e.g. vulkaninfo / furmark --vkinfo) spawn zero extra
+     * threads that could race DLL_PROCESS_DETACH on abrupt process exit. */
+@@ -544,13 +364,16 @@ disk_cache_destroy(struct disk_cache *cache)
+       util_queue_destroy(&cache->cache_queue);
+       cache->queue_init = false;
+    }
++   disk_cache_in_flight_fini(cache);
++   if (cache->show_stats)
++      mesa_logi("disk shader cache: hits = %u, misses = %u", cache->hits, cache->misses);
+    ralloc_free(cache);
+ }
+ 
+ void
+ disk_cache_wait_for_idle(struct disk_cache *cache)
+ {
+-   if (cache && cache->queue_init)
++   if (cache && p_atomic_read(&cache->queue_init))
+       util_queue_finish(&cache->cache_queue);
+ }
+ 
+@@ -560,15 +383,23 @@ disk_cache_remove(struct disk_cache *cache, const cache_key key)
+    if (!cache || !cache->has_disk)
+       return;
+    WCHAR dst_path[MAX_PATH];
+-   if (win_key_path(cache, key, NULL, dst_path))
+-      DeleteFileW(dst_path);
++   disk_cache_in_flight_remove_key(cache, key);
++   if (!win_key_path(cache, key, NULL, dst_path))
++      return;
++   HANDLE index = disk_cache_win_lock(cache->root_dir);
++   if (index != INVALID_HANDLE_VALUE) {
++      disk_cache_win_update(index, cache->root_dir, dst_path, NULL, 0,
++                            cache->max_size);
++      disk_cache_win_unlock(index);
++   }
+ }
+ 
+ static void
+ win_cache_put_common(struct disk_cache *cache, const cache_key key,
+                      void *data, size_t size, bool take_ownership)
+ {
+-   if (!cache || !data || size == 0 || (!cache->has_disk && !cache->blob_put_cb)) {
++   if (!cache || !data || !size || size > WIN_CACHE_MAX_ENTRY_BYTES ||
++       (!cache->has_disk && !cache->blob_put_cb)) {
+       if (take_ownership)
+          free(data);
+       return;
+@@ -578,8 +409,7 @@ win_cache_put_common(struct disk_cache *cache, const cache_key key,
+          free(data);
+       return;
+    }
+-   struct win_put_job *j = (struct win_put_job *)malloc(
+-      sizeof(*j) + (take_ownership ? 0 : size));
++   struct disk_cache_put_job *j = malloc(sizeof(*j) + (take_ownership ? 0 : size));
+    if (!j) {
+       if (take_ownership)
+          free(data);
+@@ -588,6 +418,7 @@ win_cache_put_common(struct disk_cache *cache, const cache_key key,
+    j->cache = cache;
+    memcpy(j->key, key, CACHE_KEY_SIZE);
+    j->size = size;
++   j->cancelled = false;
+    if (take_ownership) {
+       j->data = data;
+       j->free_data = true;
+@@ -596,6 +427,7 @@ win_cache_put_common(struct disk_cache *cache, const cache_key key,
+       memcpy(j->data, data, size);
+       j->free_data = false;
+    }
++   disk_cache_in_flight_add(cache, j);
+    util_queue_add_job(&cache->cache_queue, j, NULL,
+                       win_cache_put_exec, win_cache_put_cleanup, size);
+ }
+@@ -618,8 +450,8 @@ disk_cache_put_nocopy(struct disk_cache *cache, const cache_key key,
+    win_cache_put_common(cache, key, data, size, true);
+ }
+ 
+-void *
+-disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
++static void *
++win_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
+ {
+    if (size)
+       *size = 0;
+@@ -650,18 +482,22 @@ disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
+       return NULL;
+ 
+    HANDLE h = CreateFileW(dst_path, GENERIC_READ,
+-                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+-                          NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++                          FILE_SHARE_READ | FILE_SHARE_DELETE,
++                          NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+       return NULL;
+ 
+    struct win_cache_header hdr;
+-   if (!win_read_all(h, &hdr, sizeof(hdr)) ||
++   LARGE_INTEGER length;
++   if (!GetFileSizeEx(h, &length) ||
++       !win_read_all(h, &hdr, sizeof(hdr)) ||
+        hdr.magic != WIN_CACHE_MAGIC ||
+        hdr.version != WIN_CACHE_VERSION ||
+        hdr.driver_blob_size != cache->driver_keys_blob_size ||
+        hdr.payload_size == 0 ||
+-       hdr.payload_size > WIN_CACHE_MAX_ENTRY_BYTES) {
++       hdr.payload_size > WIN_CACHE_MAX_ENTRY_BYTES ||
++       (uint64_t)length.QuadPart != sizeof(hdr) + cache->driver_keys_blob_size +
++                                    hdr.payload_size) {
+       CloseHandle(h);
+       return NULL;
+    }
+@@ -702,22 +538,54 @@ disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
+    return payload;
+ }
+ 
++void *
++disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
++{
++   void *data = cache ? disk_cache_in_flight_get(cache, key, size) : NULL;
++   if (!data)
++      data = win_cache_get(cache, key, size);
++   if (cache && cache->show_stats) {
++      if (data)
++         p_atomic_inc(&cache->hits);
++      else
++         p_atomic_inc(&cache->misses);
++   }
++   return data;
++}
++
++/* Keep key-only markers separate from the binary for the same key. */
++static void
++win_marker_key(struct disk_cache *cache, const cache_key key, cache_key marker)
++{
++   uint8_t tagged[1 + CACHE_KEY_SIZE] = { 1 };
++   memcpy(tagged + 1, key, CACHE_KEY_SIZE);
++   disk_cache_compute_key(cache, tagged, sizeof(tagged), marker);
++}
++
+ void
+ disk_cache_put_key(struct disk_cache *cache, const cache_key key)
+ {
+-   static const uint8_t marker = 1u;
+-   disk_cache_put(cache, key, &marker, sizeof(marker), NULL);
++   if (!cache)
++      return;
++   /* has_key must observe the marker as soon as this returns. */
++   uint8_t present = 1;
++   struct disk_cache_put_job job = { .cache = cache, .data = &present, .size = 1 };
++   win_marker_key(cache, key, job.key);
++   win_cache_put_exec(&job, NULL, 0);
+ }
+ 
+ bool
+ disk_cache_has_key(struct disk_cache *cache, const cache_key key)
+ {
+-   if (!cache || !cache->has_disk)
+-      return false;
+-   WCHAR dst_path[MAX_PATH];
+-   if (!win_key_path(cache, key, NULL, dst_path))
++   if (!cache)
+       return false;
+-   return GetFileAttributesW(dst_path) != INVALID_FILE_ATTRIBUTES;
++   cache_key marker;
++   win_marker_key(cache, key, marker);
++   size_t size;
++   uint8_t *data = win_cache_get(cache, marker, &size);
++   bool present = data && size == 1 && *data == 1;
++   free(data);
++   return present;
+ }
+ 
+ void
+@@ -794,6 +662,8 @@ do {                                       \
+    _dst += _src_size;                      \
+ } while (0);
+ 
++#endif /* DETECT_OS_WINDOWS */
++
+ static uint32_t
+ disk_cache_key_hash(const void *key)
+ {
+@@ -919,6 +789,8 @@ disk_cache_in_flight_get(struct disk_cache *cache, const cache_key key,
+    return buf;
+ }
+ 
++#if !DETECT_OS_WINDOWS
++
+ static bool
+ disk_cache_init_queue(struct disk_cache *cache)
+ {
+diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
+index 15b6a819b..ad7d58ac4 100644
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -82,7 +82,262 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
+ #ifdef ENABLE_SHADER_CACHE
+ 
+ #if DETECT_OS_WINDOWS
+-/* TODO: implement disk cache support on windows */
++
++#include "util/u_dynarray.h"
++
++static bool
++win_is_dir(DWORD attrs)
++{
++   return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
++          !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
++}
++
++bool
++disk_cache_win_mkdir(const WCHAR *dir)
++{
++   DWORD attrs = GetFileAttributesW(dir);
++   if (attrs != INVALID_FILE_ATTRIBUTES)
++      return win_is_dir(attrs);
++
++   return CreateDirectoryW(dir, NULL) ||
++          (GetLastError() == ERROR_ALREADY_EXISTS &&
++           win_is_dir(GetFileAttributesW(dir)));
++}
++
++/* Each mutation uses its own synchronous handle, including when two workers
++ * in the same process contend for the lock. Readers need no index lock. */
++HANDLE
++disk_cache_win_lock(const WCHAR *root)
++{
++   WCHAR path[MAX_PATH];
++   int n = _snwprintf(path, MAX_PATH, L"%ls\\mesa_cache_size.v1", root);
++   if (n <= 0 || n >= MAX_PATH)
++      return INVALID_HANDLE_VALUE;
++
++   HANDLE index = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
++                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
++                               OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
++   if (index == INVALID_HANDLE_VALUE)
++      return index;
++
++   BY_HANDLE_FILE_INFORMATION info;
++   OVERLAPPED offset = {0};
++   if (!GetFileInformationByHandle(index, &info) || info.nNumberOfLinks != 1 ||
++       info.nFileSizeHigh || info.nFileSizeLow > sizeof(uint64_t) ||
++       (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
++       !LockFileEx(index, LOCKFILE_EXCLUSIVE_LOCK, 0, sizeof(uint64_t), 0, &offset)) {
++      CloseHandle(index);
++      return INVALID_HANDLE_VALUE;
++   }
++   return index;
++}
++
++void
++disk_cache_win_unlock(HANDLE index)
++{
++   OVERLAPPED offset = {0};
++   UnlockFileEx(index, 0, sizeof(uint64_t), 0, &offset);
++   CloseHandle(index);
++}
++
++bool
++disk_cache_win_init(WCHAR root[MAX_PATH], const char *custom_name)
++{
++   WCHAR path[MAX_PATH];
++   DWORD n = GetEnvironmentVariableW(L"MESA_SHADER_CACHE_DIR", path, MAX_PATH);
++   if (!n) {
++      n = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
++      if (!n || n >= MAX_PATH)
++         return false;
++      if (!custom_name || !*custom_name)
++         custom_name = CACHE_DIR_NAME;
++      path[n++] = L'\\';
++      if (n >= MAX_PATH ||
++          !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, custom_name, -1,
++                               path + n, MAX_PATH - n))
++         return false;
++   } else if (n >= MAX_PATH) {
++      return false;
++   }
++
++   /* Resolve relative overrides once, before dispatching any jobs. Allow
++    * space for "\\xx\\", the remaining hex digits and ".bin.tmp". */
++   n = GetFullPathNameW(path, MAX_PATH, root, NULL);
++   if (!n || n >= MAX_PATH || n + 4 + CACHE_KEY_SIZE * 2 - 2 + 8 >= MAX_PATH)
++      return false;
++   while (n > 3 && root[n - 1] == L'\\')
++      root[--n] = 0;
++
++   /* Do not try to create drive letters or UNC server/share components. */
++   WCHAR *p = root + 3;
++   if (root[0] == L'\\' && root[1] == L'\\') {
++      p = wcschr(root + 2, L'\\');
++      if (!p || !(p = wcschr(p + 1, L'\\')))
++         return false;
++      p++;
++   }
++   while ((p = wcschr(p, L'\\'))) {
++      *p = 0;
++      bool ok = disk_cache_win_mkdir(root);
++      *p++ = L'\\';
++      if (!ok)
++         return false;
++   }
++   if (!disk_cache_win_mkdir(root))
++      return false;
++
++   HANDLE index = disk_cache_win_lock(root);
++   if (index == INVALID_HANDLE_VALUE)
++      return false;
++   disk_cache_win_unlock(index);
++   return true;
++}
++
++#define WIN_CACHE_HEX_DIGITS (CACHE_KEY_SIZE * 2 - 2)
++
++struct win_cache_entry {
++   FILETIME age;
++   uint64_t bytes;
++   WCHAR name[3 + WIN_CACHE_HEX_DIGITS + 5]; /* xx\\<hex>.bin */
++};
++
++static int
++win_compare_age(const void *a, const void *b)
++{
++   const struct win_cache_entry *x = a, *y = b;
++   return CompareFileTime(&x->age, &y->age);
++}
++
++/* Only enumerate our exact two-level layout. In particular, never follow
++ * junctions or count temporary files, the size index or unrelated names. */
++static bool
++win_cache_scan(const WCHAR *root, const WCHAR *keep, uint64_t max_size,
++               uint64_t *total)
++{
++   struct util_dynarray files = UTIL_DYNARRAY_INIT;
++   WCHAR path[MAX_PATH];
++   bool ok = false;
++   *total = 0;
++   for (unsigned i = 0; i < 256; i++) {
++      int n = _snwprintf(path, MAX_PATH, L"%ls\\%02x", root, i);
++      if (n <= 0 || n >= MAX_PATH - 2)
++         goto done;
++      DWORD attrs = GetFileAttributesW(path);
++      if (attrs == INVALID_FILE_ATTRIBUTES) {
++         if (GetLastError() != ERROR_FILE_NOT_FOUND &&
++             GetLastError() != ERROR_PATH_NOT_FOUND)
++            goto done;
++         continue;
++      }
++      if (!win_is_dir(attrs))
++         continue;
++
++      wcscpy(path + n, L"\\*");
++      WIN32_FIND_DATAW file;
++      HANDLE find = FindFirstFileW(path, &file);
++      if (find == INVALID_HANDLE_VALUE) {
++         if (GetLastError() == ERROR_FILE_NOT_FOUND)
++            continue;
++         goto done;
++      }
++      do {
++         if (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
++            continue;
++         if (wcsspn(file.cFileName, L"0123456789abcdef") != WIN_CACHE_HEX_DIGITS)
++            continue;
++
++         const WCHAR *suffix = file.cFileName + WIN_CACHE_HEX_DIGITS;
++         if (!wcscmp(suffix, L".bin.tmp")) {
++            /* All live writers take this lock before creating a temporary. */
++            int len = _snwprintf(path, MAX_PATH, L"%ls\\%02x\\%ls",
++                                 root, i, file.cFileName);
++            if (len > 0 && len < MAX_PATH)
++               DeleteFileW(path);
++            continue;
++         }
++         if (wcscmp(suffix, L".bin"))
++            continue;
++
++         struct win_cache_entry *e =
++            util_dynarray_grow(&files, struct win_cache_entry, 1);
++         if (!e) {
++            FindClose(find);
++            goto done;
++         }
++         e->bytes = ((uint64_t)file.nFileSizeHigh << 32) | file.nFileSizeLow;
++         *total += e->bytes;
++         e->age = CompareFileTime(&file.ftLastAccessTime, &file.ftLastWriteTime) > 0 ?
++                  file.ftLastAccessTime : file.ftLastWriteTime;
++         _snwprintf(e->name, ARRAY_SIZE(e->name), L"%02x\\%ls", i, file.cFileName);
++      } while (FindNextFileW(find, &file));
++      DWORD err = GetLastError();
++      FindClose(find);
++      if (err != ERROR_NO_MORE_FILES)
++         goto done;
++   }
++
++   /* Trim in batches so the next small put does not scan the whole tree. */
++   if (*total > max_size) {
++      size_t count = util_dynarray_num_elements(&files, struct win_cache_entry);
++      qsort(files.data, count, sizeof(struct win_cache_entry), win_compare_age);
++      util_dynarray_foreach(&files, struct win_cache_entry, e) {
++         if (*total <= max_size - max_size / 10)
++            break;
++         int n = _snwprintf(path, MAX_PATH, L"%ls\\%ls", root, e->name);
++         if (n > 0 && n < MAX_PATH && wcscmp(path, keep) && DeleteFileW(path))
++            *total -= e->bytes;
++      }
++   }
++   ok = true;
++
++done:
++   util_dynarray_fini(&files);
++   return ok;
++}
++
++/* Under the directory lock, publish (or remove) and account for replacement.
++ * An empty index forces a recount, including after an interrupted update. */
++bool
++disk_cache_win_update(HANDLE index, const WCHAR *root, const WCHAR *dst,
++                      const WCHAR *tmp, uint64_t bytes, uint64_t max_size)
++{
++   uint64_t total;
++   DWORD got;
++   bool valid = ReadFile(index, &total, sizeof(total), &got, NULL) &&
++                got == sizeof(total);
++   WIN32_FILE_ATTRIBUTE_DATA old;
++   if (valid && GetFileAttributesExW(dst, GetFileExInfoStandard, &old)) {
++      uint64_t previous = ((uint64_t)old.nFileSizeHigh << 32) | old.nFileSizeLow;
++      valid = previous <= total;
++      if (valid)
++         total -= previous;
++   }
++
++   LARGE_INTEGER zero = {0};
++   if (!SetFilePointerEx(index, zero, NULL, FILE_BEGIN) || !SetEndOfFile(index))
++      return false;
++
++   bool changed = tmp ? MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)
++                      : DeleteFileW(dst);
++   if (!changed)
++      return false;
++
++   if (!valid || total > max_size - bytes) {
++      if (!win_cache_scan(root, dst, max_size, &total))
++         return true;
++   } else {
++      total += bytes;
++   }
++   DWORD written;
++   /* A failed or short index write also triggers a recount next time.
++    * The entry itself has already been published successfully. */
++   if (!WriteFile(index, &total, sizeof(total), &written, NULL) ||
++       written != sizeof(total)) {
++      if (SetFilePointerEx(index, zero, NULL, FILE_BEGIN))
++         SetEndOfFile(index);
++   }
++   return true;
++}
+ 
+ #else
+ 
+diff --git a/src/util/disk_cache_os.h b/src/util/disk_cache_os.h
+index bc42d6993..5be91b7c1 100644
+--- a/src/util/disk_cache_os.h
++++ b/src/util/disk_cache_os.h
+@@ -32,7 +32,23 @@ struct hash_table;
+ 
+ #if DETECT_OS_WINDOWS
+ 
+-/* TODO: implement disk cache support on windows */
++#include <windows.h>
++
++bool
++disk_cache_win_mkdir(const WCHAR *dir);
++
++bool
++disk_cache_win_init(WCHAR root[MAX_PATH], const char *custom_name);
++
++HANDLE
++disk_cache_win_lock(const WCHAR *root);
++
++void
++disk_cache_win_unlock(HANDLE index);
++
++bool
++disk_cache_win_update(HANDLE index, const WCHAR *root, const WCHAR *dst,
++                      const WCHAR *tmp, uint64_t bytes, uint64_t max_size);
+ 
+ #else
+ 
+diff --git a/src/util/meson.build b/src/util/meson.build
+index 9bc9e7473..2184ccdb0 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -459,6 +459,18 @@ if with_any_rust
+   subdir('rust')
+ endif
+ 
++# Also allow building this standalone cross-test without gtest or winepath.
++if with_shader_cache and host_machine.system() == 'windows'
++  cache_win32_test = executable(
++    'cache_win32_test', 'tests/cache_win32.c',
++    dependencies : idep_mesautil,
++    build_by_default : with_tests,
++  )
++  if with_tests
++    test('cache_win32', cache_win32_test, suite : ['util'])
++  endif
++endif
++
+ if with_tests
+   # DRI_CONF macros use designated initializers (required for union
+   # initializaiton), so we need c++2a since gtest forces us to use c++
+@@ -526,7 +538,7 @@ if with_tests
+     )
+   endif
+ 
+-  if with_shader_cache
++  if with_shader_cache and host_machine.system() != 'windows'
+     files_util_tests += files(
+       'tests/cache_test.cpp',
+     )

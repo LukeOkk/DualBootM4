@@ -1,0 +1,2 @@
+$env:MSYSTEM = 'CLANGARM64'; $env:CHERE_INVOKING = '1'
+& C:\msys64\usr\bin\bash.exe -lc 'export LIBRARY_PATH=/c/Users/<usuario>/dbm-windows/toolchain/msys64/clangarm64/lib; cd /c/Users/<usuario>/dbm-windows/mesa-out-g16-d3d && ninja src/gallium/targets/aurora_d3d11/AuroraD3D11.dll > /c/Users/<usuario>/dbm/ninja11.log 2>&1; echo rc=$?; tail -15 /c/Users/<usuario>/dbm/ninja11.log; ls -la src/gallium/targets/aurora_d3d11/ | head'

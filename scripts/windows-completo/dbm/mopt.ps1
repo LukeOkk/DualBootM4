@@ -1,0 +1,1 @@
+foreach ($b in "mesa-out-x64","mesa-out-g16-d3d") { $j = Get-Content "C:\Users\<usuario>\dbm-windows\$b\meson-info\intro-buildoptions.json" -Raw | ConvertFrom-Json; $j | ? { $_.name -match "shader-cache" } | % { $b + " " + $_.name + "=" + $_.value } }
