@@ -18,7 +18,7 @@ int main(void)
       UINT32 type = 0; LONG st = Q(a[i].hAdapter, 15, &type, sizeof(type));
       struct { WCHAR Adapter[260], Bios[260], Dac[260], Chip[260]; } reg; memset(&reg, 0, sizeof(reg)); Q(a[i].hAdapter, 8, &reg, sizeof(reg));
       UINT32 model = 0; LONG sm = Q(a[i].hAdapter, 13, &model, sizeof(model));          /* KMTQAITYPE_DRIVERVERSION */
-      LARGE_INTEGER umd; umd.QuadPart = 0; LONG su = Q(a[i].hAdapter, 14, &umd, sizeof(umd)); /* KMTQAITYPE_UMD_DRIVER_VERSION */
+      LARGE_INTEGER umd; umd.QuadPart = 0; LONG su = Q(a[i].hAdapter, 18, &umd, sizeof(umd)); /* KMTQAITYPE_UMD_DRIVER_VERSION */
       UINT32 mp[2] = { 0, 0 }; LONG sp = Q(a[i].hAdapter, 6, mp, sizeof(mp));            /* KMTQAITYPE_MODELPARAMS */
       UINT8 caps[64]; memset(caps, 0, sizeof(caps)); LONG sc = Q(a[i].hAdapter, 28, caps, 8); /* KMTQAITYPE_WDDM_2_0_CAPS? (informativo) */
       printf("%08lx:%08lx fuentes=%u tipo=0x%04x(st=%lx)%s%s%s%s%s%s%s | %ls | kmd-modelo=%u(st=%lx) umd-ver=%llx(st=%lx) modelparams=%u/%u(st=%lx)\n",

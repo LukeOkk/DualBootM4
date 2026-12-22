@@ -13,19 +13,20 @@ Sin datos privados: los identificadores de discos, la IP local y el número de s
 marcadores (`<UUID-ESP-CORSAIR>`, `<UUID-J773GESP>`, `<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
 Para usar los perfiles y guiones hay que volver a poner los valores reales del equipo.
 
-## Estado (15-dic-2026)
+## Estado (21-dic-2026)
 
 | Objetivo | Estado |
 |---|---|
 | Windows 11 desde un SSD Corsair externo por Thunderbolt/USB4 (M1–M7) | ✅ Arranca hasta el escritorio |
-| HDMI | ✅ Hasta 3840x2160@60 y 2560x1440@120 (sin aceleración: BasicDisplay) |
+| HDMI | ✅ Nativo y permanente por pantalla indirecta: hasta 3840x2160@60 y 2560x1440@120, HDR disponible (ver `hdmi/`). Sin VRR ni audio HDMI |
 | Teclado y ratón USB | ✅ Drivers de Microsoft cargados |
 | Bugcheck 0x7B (el disco no daba interrupciones) | ✅ Corregido: el DART de PCIe-C deja pasar las corrientes 253/255 de los MSI |
 | Bugcheck 0x109 (PatchGuard) | ✅ Corregido en `aura-m7-kpp.bin` (más de 1 h sin bugcheck) |
 | Tabla DART compartida de Mu (como en los otros Macs) | 🧪 Mu m7d: funciona, pero falta reprobarla con el arreglo de PatchGuard |
 | Ethernet interna (BCM57762, 1 Gb/s) | ✅ Funciona con `perfil-m7e.json`: DHCP, 1000 Mb/s full dúplex, MSI. Driver Glass con el parche `glass/0004-*` (el chip es ASIC 0x57766) |
 | Wi-Fi (BCM4388 C2 «sakhalin») | ✅ Funciona con `perfil-m7w2.json` (firmware arrancado, adaptador creado, escaneo). Puerto 0 + NWH2 en la política `guest-top` (aura 0005), DRT0 en Mu m7w (0007), Glass 0006. El firmware de Apple sale del IPSW y nunca entra en este repo |
-| Bluetooth, audio, GPU internos | ❌ Pendiente: el BT necesita la calibración BF de los datos de fábrica (macOS); audio y GPU sin empezar |
+| GPU interna (G16G) | 🧪 D3D11 y Vulkan acelerados; Counter-Strike 2 en Vulkan llega al menú 3D sin congelarse, a ~7 fps (ver `gpu/README.md`). D3D12 pendiente |
+| Bluetooth y audio internos | 🧪 En las ramas de trabajo de Glass (`glass/ramas/`); detalle en `docs/REGISTRO-encargo.md` |
 | Arranque sin el portátil | ❌ Pendiente: Stage 2 compilado pero no instalado |
 
 ## Estructura
@@ -78,3 +79,11 @@ y `mu.sha256` a su suma.
 - `docs/REGISTRO-encargo.md`: registro completo del trabajo; `codex/`: encargos y resultados de Codex.
 
 Todo está saneado: sin usuario de Windows, huella de certificado, UUID de discos, direcciones IP/MAC ni número de serie. No hay firmware ni calibración de Apple, ni imágenes de Windows.
+
+## Etapa 6 — 21-dic-2026 (noche): reserva local de GPU y CS2 en Vulkan sin congelarse
+
+- `gpu/kmd/`, `gpu/umd/`, `gpu/firmware/`: reserva local de GPU (firmware + kernel), arreglo de la ventana de shaders y arreglo del atasco de CS2 (la espera cruzada cómputo→geometría que el firmware no despertaba) — ver `gpu/README.md`.
+- `fuentes/AppleAgxWddm-g16r-0.2.2.17-fuentes.tar.xz`: fuente del driver de kernel (sustituye a la 0.2.2.5).
+- `binarios/MACMINI2024_EFI-hdmi-adopt.fd.xz`: Mu del perfil HDMI con la reserva de GPU; `scripts/usb4/windows-siempre.env.hdmi-*-reserva-gpu.ejemplo`: perfil con y sin reserva.
+- `scripts/t06/auditar-github.py` y `sanear-github.py`: lo que se pasa antes de cada subida.
+

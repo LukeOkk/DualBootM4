@@ -1,0 +1,544 @@
+diff -ruN --strip-trailing-cr a/drivers/AppleAgxWddm/km/AppleAgxWddm.c b/drivers/AppleAgxWddm/km/AppleAgxWddm.c
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddm.c	2026-12-21 09:04:12.000000000 -0300
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddm.c	2026-12-21 15:13:24.925126736 -0300
+@@ -1826,6 +1826,36 @@
+                 AgxwUnifiedStartFailedAfterArm(adapter, Unified);
+                 return status;
+             }
++        }        /* DualBootM4: the J773g G16 render start takes the same pool from the
++         * tenth AURA8132 resource. A pool that cannot be initialized is not
++         * fatal here: the adapter runs aperture-only, as without it.
++         * AgxwLocalPoolState: 0 none offered, 1 offered but refused, 2 skipped
++         * by AgxwPureUma, 3 ready, 4 initialization failed. */
++        if (Mode == AGXW_START_MODE_G16_RENDER) {
++            ULONG poolState = adapter->J813LocalPool.flags != 0u ? 1u : 0u;
++            ULONG poolMb = 0u;
++            HANDLE poolKey = NULL;
++
++            if (adapter->J813HasLocalPool != 0u) {
++                poolMb = (ULONG)(adapter->J813LocalPool.length >> 20);
++                if (skipLocal) {
++                    poolState = 2u;
++                } else {
++                    NTSTATUS poolStatus = AgxwG17InitializeLocalPool(adapter);
++                    poolState = NT_SUCCESS(poolStatus) ? 3u : 4u;
++                }
++            }
++            if (NT_SUCCESS(IoOpenDeviceRegistryKey(
++                    adapter->PhysicalDeviceObject, PLUGPLAY_REGKEY_DRIVER,
++                    KEY_ALL_ACCESS, &poolKey))) {
++                UNICODE_STRING poolName;
++
++                RtlInitUnicodeString(&poolName, L"AgxwLocalPoolState");
++                (VOID)ZwSetValueKey(poolKey, &poolName, 0, REG_DWORD, &poolState, sizeof(poolState));
++                RtlInitUnicodeString(&poolName, L"AgxwLocalPoolMb");
++                (VOID)ZwSetValueKey(poolKey, &poolName, 0, REG_DWORD, &poolMb, sizeof(poolMb));
++                ZwClose(poolKey);
++            }
+         }
+     }
+     adapter->HardwarePrepared = TRUE;
+diff -ruN --strip-trailing-cr a/drivers/AppleAgxWddm/km/AppleAgxWddmG16Probe.c b/drivers/AppleAgxWddm/km/AppleAgxWddmG16Probe.c
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddmG16Probe.c	2026-12-21 09:04:12.000000000 -0300
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddmG16Probe.c	2026-12-21 15:13:24.919105369 -0300
+@@ -27,6 +27,7 @@
+ #include <acpiioct.h>
+ #include "agxw_g16_boot.h"
+ #include "agx_dsd.h"
++#include "agxw_unified_resources.h"
+ 
+ /* Declared in ntifs.h but absent from some ntddk.h versions. */
+ #ifndef ZwWaitForSingleObject
+@@ -180,6 +181,41 @@
+     return 0;
+ }
+ 
++/* DualBootM4: the optional tenth memory resource is the local GPU pool that Mu
++ * reserved out of guest RAM (AuraJ773gGpuDevice.c). It is admitted only when it
++ * is 32 MiB aligned, inside DRAM below 2^42, disjoint from the nine start
++ * resources and wholly outside the RAM Windows owns; anything else leaves the
++ * adapter without a pool (aperture only), exactly as with nine resources. */
++static BOOLEAN AgxwG16PoolAdmissible(const struct agxw_g16_platform *P, uint64_t Base, uint64_t Size)
++{
++    PPHYSICAL_MEMORY_RANGE ram;
++    BOOLEAN ok = TRUE;
++
++    if (Size < AGXW_UNIFIED_LOCAL_POOL_MIN_SIZE || Size > AGXW_UNIFIED_LOCAL_POOL_MAX_SIZE ||
++        ((Base | Size) & (AGXW_UNIFIED_LOCAL_POOL_ALIGN - 1u)) != 0u ||
++        Base < UINT64_C(0x10000000000) || Base >= (UINT64_C(1) << 42) ||
++        Size > (UINT64_C(1) << 42) - Base)
++        return FALSE;
++    for (uint32_t j = 0; j < AGXW_G16_RESOURCES; j++)
++        if (Base < P->outcome.base[j] + P->outcome.size[j] && Base + Size > P->outcome.base[j])
++            return FALSE;
++    ram = MmGetPhysicalMemoryRanges();
++    if (ram == NULL)
++        return FALSE;
++    for (ULONG i = 0; ram[i].BaseAddress.QuadPart != 0 || ram[i].NumberOfBytes.QuadPart != 0; i++)
++    {
++        uint64_t start = (uint64_t)ram[i].BaseAddress.QuadPart;
++        uint64_t bytes = (uint64_t)ram[i].NumberOfBytes.QuadPart;
++        if (Base < start + bytes && Base + Size > start)
++        {
++            ok = FALSE;
++            break;
++        }
++    }
++    ExFreePool(ram);
++    return ok;
++}
++
+ /* _CRS order of AuraJ773gGpuDevice.h: SGX, GFX-ASC, handoff, gpu-region,
+  * gfx-shared-region, gfx-shared-l2-region, TEXT, DATA, DATA_SHARED_RO. */
+ static NTSTATUS AgxwG16AdmitResources(struct agxw_g16_platform *P, const DXGKRNL_INTERFACE *Dxgk,
+@@ -191,6 +227,8 @@
+     DXGK_DEVICE_INFO info;
+     PCM_RESOURCE_LIST list;
+     uint32_t n = 0;
++    uint32_t extra = 0;
++    uint64_t pool_base = 0, pool_size = 0;
+     NTSTATUS status;
+ 
+     if (P->owner != NULL)
+@@ -217,7 +255,25 @@
+             PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[i];
+             if (d->Type == CmResourceTypeDevicePrivate)
+                 continue;
+-            if (d->Type != CmResourceTypeMemory || n >= AGXW_G16_RESOURCES)
++            if (n >= AGXW_G16_RESOURCES)
++            {
++                /* One optional tenth memory resource: the local GPU pool. */
++                if (extra++ != 0u)
++                    return STATUS_DEVICE_CONFIGURATION_ERROR;
++                if (d->Type == CmResourceTypeMemory)
++                    pool_size = d->u.Memory.Length;
++                else if (d->Type == CmResourceTypeMemoryLarge && (d->Flags & CM_RESOURCE_MEMORY_LARGE_40))
++                    pool_size = (uint64_t)d->u.Memory40.Length40 << 8;
++                else if (d->Type == CmResourceTypeMemoryLarge && (d->Flags & CM_RESOURCE_MEMORY_LARGE_48))
++                    pool_size = (uint64_t)d->u.Memory48.Length48 << 16;
++                else if (d->Type == CmResourceTypeMemoryLarge && (d->Flags & CM_RESOURCE_MEMORY_LARGE_64))
++                    pool_size = (uint64_t)d->u.Memory64.Length64 << 32;
++                else
++                    return STATUS_DEVICE_CONFIGURATION_ERROR;
++                pool_base = (uint64_t)d->u.Memory.Start.QuadPart;
++                continue;
++            }
++            if (d->Type != CmResourceTypeMemory)
+                 return STATUS_DEVICE_CONFIGURATION_ERROR;
+             P->outcome.base[n] = (uint64_t)d->u.Memory.Start.QuadPart;
+             P->outcome.size[n] = d->u.Memory.Length;
+@@ -258,6 +314,21 @@
+     }
+     P->config.regions[AGXW_G16_REGION_DATA].physical = P->outcome.base[7];
+     P->config.regions[AGXW_G16_REGION_DATA].size = 0xd8000u; /* DATA + DATA_SHARED_RO */
++    if (P->adapter != NULL && P->render)
++    {
++        RtlZeroMemory(&P->adapter->J813LocalPool, sizeof(P->adapter->J813LocalPool));
++        P->adapter->J813HasLocalPool = 0u;
++        /* Offered but refused: flags alone are left non-zero (no size, no pool). */
++        if (extra != 0u)
++            P->adapter->J813LocalPool.flags = 0xffffffffu;
++        if (extra != 0u && AgxwG16PoolAdmissible(P, pool_base, pool_size))
++        {
++            P->adapter->J813LocalPool.start = pool_base;
++            P->adapter->J813LocalPool.length = pool_size;
++            P->adapter->J813LocalPool.flags = AGXW_UNIFIED_MEMORY_COMBINEDWRITE;
++            P->adapter->J813HasLocalPool = 1u;
++        }
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+diff -ruN --strip-trailing-cr a/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryCdd.c b/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryCdd.c
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryCdd.c	2026-12-21 09:04:12.000000000 -0300
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddmMemoryCdd.c	2026-12-21 17:59:46.787995276 -0300
+@@ -468,8 +468,34 @@
+     BOOLEAN IoSpaceMapping;
+     /* Part 8: mapped into a window reserved at adapter start. */
+     PVOID ReservedWindow;
++    /* DualBootM4: a view into the permanent write-combined alias of the local
++     * pool (nothing to unmap), and a system-page mapping that had to fall back
++     * to a cached view (flushed to DRAM before it is released). */
++    BOOLEAN PoolAlias;
++    BOOLEAN CachedFallback;
+ } AGXW_CDD_MAPPED_SPAN, *PAGXW_CDD_MAPPED_SPAN;
+ 
++/* DualBootM4: a permanent kernel alias of the pool was tried in 0.2.2.7 and
++ * made the adapter fail post-start: Windows keeps one cache attribute per
++ * I/O-space page, and a second mapping with another attribute is refused. The
++ * same rule can refuse the temporary write-combined view of a paging transfer
++ * when VidMm (or the process) already maps those pages with another attribute.
++ * A refused view is retried with the other attributes; the counters say which
++ * attribute Windows accepted (AgxwLocalMapWc/Cached/NoCache/Fail, and the same
++ * for system pages: AgxwSysMapWindow/Plain/CachedFallback/Fail). */
++static PUCHAR g_AgxwLocalPoolAlias; /* always NULL: kept for the alias fast path */
++static uint64_t g_AgxwLocalPoolAliasBase;
++static uint64_t g_AgxwLocalPoolAliasSize;
++volatile LONG g_AgxwLocalMapStats[8];
++/* Last failed local VIRTUAL_TRANSFER, for AgxwPagingFailureDetail:
++ * 0x58000000 | step << 16 | direction << 12 | source kind << 8 | destination kind << 4 | cached.
++ * Steps: 1/2 resolve source/destination (validation), 3/4 the same while
++ * copying, 5/6 map source/destination, 8 copy or unmap. */
++#define AGXW_XFER_DETAIL(step, dir, sk, dk, cached)                           \
++    ((LONG)(0x58000000u | ((uint32_t)(step) << 16) | (((uint32_t)(dir) & 0xfu) << 12) | \
++            (((uint32_t)(sk) & 0xfu) << 8) | (((uint32_t)(dk) & 0xfu) << 4) |  \
++            ((uint32_t)(cached) & 0xfu)))
++
+ _Static_assert(
+     FIELD_OFFSET(AGXW_CDD_ALIAS_MDL, Pfns) == sizeof(MDL),
+     "CDD alias MDL PFN vector must immediately follow MDL");
+@@ -1293,7 +1319,13 @@
+     PAGXW_CDD_ALIAS_MDL Storage, PAGXW_CDD_MAPPED_SPAN Span)
+ {
+     if (Span != NULL && Span->Mapping != NULL) {
+-        if (Span->IoSpaceMapping) {
++        if (Span->CachedFallback && Span->Mdl != NULL) {
++            KeFlushIoBuffers(Span->Mdl, FALSE, TRUE);
++            KeMemoryBarrier();
++        }
++        if (Span->PoolAlias) {
++            /* A view into the permanent pool alias: nothing to release. */
++        } else if (Span->IoSpaceMapping) {
+             if (Span->MappingByteCount == 0u)
+                 KeBugCheckEx(
+                     DRIVER_VERIFIER_DETECTED_VIOLATION,
+@@ -1426,7 +1458,8 @@
+ 
+     if (Adapter == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
+         return STATUS_INVALID_PARAMETER;
+-    if (!Adapter->J813UnifiedResourcesReady ||
++    if ((!Adapter->J813UnifiedResourcesReady &&
++         Adapter->StartMode != AGXW_START_MODE_G16_RENDER) ||
+         Adapter->J813HasLocalPool == 0u)
+         return STATUS_DEVICE_CONFIGURATION_ERROR;
+     pool = Adapter->J813LocalPool;
+@@ -1567,13 +1600,62 @@
+         PhysicalAddress & ~(uint64_t)(PAGE_SIZE - 1u));
+     RtlZeroMemory(Storage, sizeof(*Storage));
+     RtlZeroMemory(Span, sizeof(*Span));
++    if (g_AgxwLocalPoolAlias != NULL && Allocation->Plan.cached == 0u &&
++        (uint64_t)mapping_physical.QuadPart >= g_AgxwLocalPoolAliasBase &&
++        (uint64_t)mapping_physical.QuadPart - g_AgxwLocalPoolAliasBase <
++            g_AgxwLocalPoolAliasSize &&
++        (uint64_t)mapping_bytes <=
++            g_AgxwLocalPoolAliasSize -
++                ((uint64_t)mapping_physical.QuadPart - g_AgxwLocalPoolAliasBase)) {
++        Span->Mapping = g_AgxwLocalPoolAlias +
++            ((uint64_t)mapping_physical.QuadPart - g_AgxwLocalPoolAliasBase);
++        MmInitializeMdl(&Storage->Mdl, Span->Mapping, (ULONG)mapping_bytes);
++        Storage->Mdl.MdlFlags |=
++            MDL_PAGES_LOCKED | MDL_MAPPED_TO_SYSTEM_VA;
++        Storage->Mdl.MappedSystemVa = Span->Mapping;
++        pfns = MmGetMdlPfnArray(&Storage->Mdl);
++        for (index = 0u; index < page_count; index++)
++            pfns[index] = (PFN_NUMBER)(
++                ((uint64_t)mapping_physical.QuadPart +
++                 (uint64_t)index * PAGE_SIZE) >> PAGE_SHIFT);
++        Span->Bytes = (PUCHAR)Span->Mapping + page_offset;
++        Span->ByteCount = RequestedBytes;
++        Span->MappingByteCount = mapping_bytes;
++        Span->Mdl = &Storage->Mdl;
++        Span->PoolAlias = TRUE;
++        if (AgxwDiagnosticsCountersEnabled(Adapter))
++            (VOID)InterlockedIncrement64(
++                &Adapter->LocalSegmentTransferMapCount);
++        return STATUS_SUCCESS;
++    }
+     Span->Mapping = MmMapIoSpaceEx(
+         mapping_physical, mapping_bytes,
+         Allocation->Plan.cached != 0u
+             ? PAGE_READWRITE
+             : PAGE_READWRITE | PAGE_WRITECOMBINE);
+-    if (Span->Mapping == NULL)
++    if (Span->Mapping != NULL) {
++        (VOID)InterlockedIncrement(&g_AgxwLocalMapStats[0]);
++    } else if (Allocation->Plan.cached == 0u) {
++        /* The pages already carry another attribute in some other mapping:
++         * take the view Windows allows. A cached view is flushed to DRAM
++         * before it is released (CachedFallback). */
++        Span->Mapping = MmMapIoSpaceEx(
++            mapping_physical, mapping_bytes, PAGE_READWRITE);
++        if (Span->Mapping != NULL) {
++            Span->CachedFallback = TRUE;
++            (VOID)InterlockedIncrement(&g_AgxwLocalMapStats[1]);
++        } else {
++            Span->Mapping = MmMapIoSpaceEx(
++                mapping_physical, mapping_bytes,
++                PAGE_READWRITE | PAGE_NOCACHE);
++            if (Span->Mapping != NULL)
++                (VOID)InterlockedIncrement(&g_AgxwLocalMapStats[2]);
++        }
++    }
++    if (Span->Mapping == NULL) {
++        (VOID)InterlockedIncrement(&g_AgxwLocalMapStats[3]);
+         return STATUS_INSUFFICIENT_RESOURCES;
++    }
+     MmInitializeMdl(&Storage->Mdl, Span->Mapping, (ULONG)mapping_bytes);
+     Storage->Mdl.MdlFlags |=
+         MDL_PAGES_LOCKED | MDL_MAPPED_TO_SYSTEM_VA;
+@@ -4566,7 +4648,17 @@
+             Allocation->Plan.cached != 0u ? MmCached : MmWriteCombined,
+             NULL, FALSE, NormalPagePriority | MdlMappingNoExecute);
+     }
++    /* DualBootM4: the reserved window (or the requested cache class) can
++     * refuse these pages; a refused chunk in the middle of an eviction leaves
++     * VidMm waiting forever. Retry without the window, then with a cached view
++     * that is flushed to DRAM before it is released. */
++    /* 0.2.2.10: no second attempt through another mapping call. A page the
++     * reserved window refuses is a page Windows does not consider locked;
++     * mapping it some other way is the 0x1A/0x1233 stop of 0.2.2.9. */
++    if (Span->Mapping != NULL)
++        (VOID)InterlockedIncrement(&g_AgxwLocalMapStats[4]);
+     if (Span->Mapping == NULL) {
++        (VOID)InterlockedIncrement(&g_AgxwLocalMapStats[7]);
+         RtlZeroMemory(Storage, sizeof(*Storage));
+         return STATUS_INSUFFICIENT_RESOURCES;
+     }
+@@ -4768,6 +4860,21 @@
+         return STATUS_SUCCESS;
+     }
+ 
++    if (!walked && AgxwUsesAgx3Backend(Adapter) && AgxwG17LocalPoolReady(Adapter)) {
++        /* 0.2.2.10 (DualBootM4): with the local pool, a system side that the
++         * page-table walk did not authenticate is an eviction destination (or a
++         * promotion source) VidMm described only by its PTEs. Deriving it from
++         * the allocation's old records named pages the allocation no longer
++         * owns: the reserved-window mapping was refused (0.2.2.6: operation 8,
++         * 0xC000009A, VidMm waited for ever) or, once retried through another
++         * mapping call, Windows stopped with 0x1A/0x1233 "page not locked"
++         * (0.2.2.9, PFN outside the pool). Never copy through a guessed page:
++         * refuse with NOT_FOUND, which sends the dispatcher to the two-phase
++         * aperture operation that plans from live ledger entries only. */
++        return AgxwPagingSideRefuse(
++            Adapter, Local, AGXW_PAGING_SIDE_STEP_SHADOW_ABSENT,
++            STATUS_NOT_FOUND);
++    }
+     if (!walked) {
+         /* No page-table root was available, so fall back to deriving the system
+          * location from the allocation: both aliases name the same allocation
+@@ -5014,6 +5121,7 @@
+     BOOLEAN reverse_order = FALSE;
+     struct ntasi_agx_uat_walk_cache walk_cache;
+     uint64_t completed;
++    LONG fail_detail = 0;
+     NTSTATUS status = STATUS_SUCCESS;
+ 
+     /* VmId 0 means the caller is the rootless adapter-global paging context.
+@@ -5120,8 +5228,11 @@
+             NTASI_AGX_UAT_PERM_R,
+             &walk_cache,
+             &source_local_base, &source_local_base_valid, &source);
+-        if (!NT_SUCCESS(status))
++        if (!NT_SUCCESS(status)) {
++            (VOID)InterlockedExchange(&Adapter->PagingFailureDetail,
++                AGXW_XFER_DETAIL(1, Transfer->TransferDirection, 0, 0, allocation->Plan.cached));
+             return status;
++        }
+         status = AgxwMemoryPagingVirtualResolveSideLocked(
+             Adapter, allocation, ProcessHandle, VmId,
+             Transfer->hAllocation, destination_page_va,
+@@ -5130,8 +5241,11 @@
+             &walk_cache,
+             &destination_local_base, &destination_local_base_valid,
+             &destination);
+-        if (!NT_SUCCESS(status))
++        if (!NT_SUCCESS(status)) {
++            (VOID)InterlockedExchange(&Adapter->PagingFailureDetail,
++                AGXW_XFER_DETAIL(2, Transfer->TransferDirection, source.Kind, 0, allocation->Plan.cached));
+             return status;
++        }
+         completed += chunk;
+     }
+ 
+@@ -5212,8 +5326,10 @@
+             NTASI_AGX_UAT_PERM_R,
+             &walk_cache,
+             &source_local_base, &source_local_base_valid, &source);
+-        if (!NT_SUCCESS(status))
++        if (!NT_SUCCESS(status)) {
++            fail_detail = AGXW_XFER_DETAIL(3, Transfer->TransferDirection, 0, 0, allocation->Plan.cached);
+             break;
++        }
+         status = AgxwMemoryPagingVirtualResolveSideLocked(
+             Adapter, allocation, ProcessHandle, VmId,
+             Transfer->hAllocation, destination_page_va,
+@@ -5222,17 +5338,22 @@
+             &walk_cache,
+             &destination_local_base, &destination_local_base_valid,
+             &destination);
+-        if (!NT_SUCCESS(status))
++        if (!NT_SUCCESS(status)) {
++            fail_detail = AGXW_XFER_DETAIL(4, Transfer->TransferDirection, source.Kind, 0, allocation->Plan.cached);
+             break;
++        }
+         status = AgxwMemoryPagingVirtualMapSideLocked(
+             Adapter, allocation, &source, page_offset, chunk,
+             FALSE, &source_mapping);
+-        if (!NT_SUCCESS(status))
++        if (!NT_SUCCESS(status)) {
++            fail_detail = AGXW_XFER_DETAIL(5, Transfer->TransferDirection, source.Kind, destination.Kind, allocation->Plan.cached);
+             break;
++        }
+         status = AgxwMemoryPagingVirtualMapSideLocked(
+             Adapter, allocation, &destination, page_offset, chunk,
+             TRUE, &destination_mapping);
+         if (!NT_SUCCESS(status)) {
++            fail_detail = AGXW_XFER_DETAIL(6, Transfer->TransferDirection, source.Kind, destination.Kind, allocation->Plan.cached);
+             (VOID)AgxwMemoryPagingVirtualUnmapSideLocked(
+                 Adapter, allocation, &source_mapping);
+             break;
+@@ -5253,11 +5374,14 @@
+             status = destination_status;
+         if (NT_SUCCESS(status) && !NT_SUCCESS(source_status))
+             status = source_status;
+-        if (!NT_SUCCESS(status))
++        if (!NT_SUCCESS(status)) {
++            fail_detail = AGXW_XFER_DETAIL(8, Transfer->TransferDirection, source.Kind, destination.Kind, allocation->Plan.cached);
+             break;
++        }
+         completed += chunk;
+     }
+-
++    if (!NT_SUCCESS(status) && fail_detail != 0)
++        (VOID)InterlockedExchange(&Adapter->PagingFailureDetail, fail_detail);
+     if (NT_SUCCESS(status))
+         (VOID)InterlockedAdd64(
+             &Adapter->PagingTransferBytes, (LONG64)completed);
+diff -ruN --strip-trailing-cr a/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c b/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c	2026-12-21 09:04:12.000000000 -0300
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c	2026-12-21 19:39:29.437911059 -0300
+@@ -1654,6 +1654,32 @@
+         RtlInitUnicodeString(&name, names[i]);
+         (VOID)ZwSetValueKey(Key, &name, 0, REG_DWORD, &values[i], (ULONG)sizeof(values[i]));
+     }
++    {
++        /* DualBootM4: which mapping attribute the paging transfers of the local
++         * pool ended up with (AppleAgxWddmMemoryCdd.c). */
++        extern volatile LONG g_AgxwLocalMapStats[8];
++        static const PCWSTR mapNames[8] = {
++            L"AgxwLocalMapWc", L"AgxwLocalMapCached", L"AgxwLocalMapNoCache", L"AgxwLocalMapFail",
++            L"AgxwSysMapWindow", L"AgxwSysMapPlain", L"AgxwSysMapCachedFallback", L"AgxwSysMapFail"};
++        for (i = 0; i < RTL_NUMBER_OF(mapNames); i++)
++        {
++            ULONG v = (ULONG)InterlockedCompareExchange(&g_AgxwLocalMapStats[i], 0, 0);
++            RtlInitUnicodeString(&name, mapNames[i]);
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_DWORD, &v, (ULONG)sizeof(v));
++        }
++    }
++    {
++        extern volatile LONG g_AgxwLatchedRecoveries;
++        ULONG v = (ULONG)InterlockedCompareExchange(&g_AgxwLatchedRecoveries, 0, 0);
++        RtlInitUnicodeString(&name, L"AgxwLatchedRecoveries");
++        (VOID)ZwSetValueKey(Key, &name, 0, REG_DWORD, &v, (ULONG)sizeof(v));
++        {
++            extern volatile LONG g_AgxwDropsSkipped;
++            v = (ULONG)InterlockedCompareExchange(&g_AgxwDropsSkipped, 0, 0);
++            RtlInitUnicodeString(&name, L"AgxwDropsSkipped");
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_DWORD, &v, (ULONG)sizeof(v));
++        }
++    }
+ }
+ 
+ /* 0.48.0.0: Pure-integer IEEE-754 binary32 -> deci-Celsius (no kernel FPU)
+@@ -4894,6 +4920,9 @@
+ 
+ static volatile const AGXW_G17R_HALT_SNAPSHOT *g_AgxwLastHaltSnapPtr;
+ 
++/* Halts skipped because the preceding loss was recovered (AgxwDropsSkipped). */
++volatile LONG g_AgxwDropsSkipped;
++
+ static VOID AgxwG17rHaltLocked(AGXW_G17R_STATE *St, LONG Result, ULONG Tag)
+ {
+     ULONG step = 0u;
+@@ -5100,6 +5129,20 @@
+  * (AgxwG17rHaltLocked; at once when it already is). */
+ static VOID AgxwG17rDropOutstanding(AGXW_G17R_STATE *St)
+ {
++    /* 0.2.2.11 (DualBootM4): every caller comes here right after AgxwG17rLose.
++     * When that loss was answered by a same-boot recovery (G16 render: the
++     * session is running again, not faulted, not lost), AgxwG17rLose already
++     * dropped the work the firmware aborted (AgxwG17rDropAfterRecoveryLocked).
++     * Halting here turned the successful recovery into a bugcheck (0x116 tag
++     * 'DROP', result -2, firmware back in phase 0; 21-dic 19:30). */
++    if (St != NULL && St->Adapter != NULL &&
++        St->Adapter->StartMode == AGXW_START_MODE_G16_RENDER &&
++        InterlockedCompareExchange(&St->Lost, 0, 0) == 0 && St->Boot != NULL &&
++        St->Boot->running && !St->Boot->faulted)
++    {
++        (VOID)InterlockedIncrement(&g_AgxwDropsSkipped);
++        return;
++    }
+     AgxwG17rHaltLocked(St, AGXW_G17_JOB_ERR_STATE, AGXW_G17R_HALT_DROP);
+     (VOID)agxw_vm_g17_fence_drop(&St->Fences, AGXW_VM_G17_ALL_SLOTS);
+     if (St->PendingQueue != NULL)
+@@ -5495,6 +5538,9 @@
+ /* Boot 2: Lost is set only once the GPU is off (AgxwG17rHaltLocked), so a
+  * reset that reads it never reports success over a running GPU. */
+ static VOID AgxwG17rDropAfterRecoveryLocked(AGXW_G17R_STATE *St, BOOLEAN DropAll, ULONG FaultSlot);
++/* Recoveries that had to lift the core's fault latch first (AgxwLatchedRecoveries). */
++volatile LONG g_AgxwLatchedRecoveries;
++
+ static VOID AgxwG17rLose(AGXW_G17R_STATE *St, struct agxw_g17_job *Job, LONG Result)
+ {
+     ULONG slot = St->InflightSlot != 0u ? St->InflightSlot : St->ActiveSlot;
+@@ -5502,6 +5548,26 @@
+      * here without trying same-boot recovery.  On G16R a loss is a bugcheck (no GPU
+      * power-off), and the measured cause is the firmware sitting in phase 1 waiting
+      * for the host.  Answer it first; only a failed handshake is a loss. */
++    /* 0.2.2.9 (DualBootM4): a failure at a published stage (PUBLISH: a send refused
++     * because the firmware already sits in phase 1 after a GPU fault) latches the
++     * session fault in the core (job_fault -> agxw_g15_boot_fault: faulted = 1,
++     * running = 0) before it reaches here, so the recovery below was skipped and
++     * the loss became a bugcheck (0x116 'G17H', P3 stage 17, twice on 21-dic with
++     * CS2). On G16R that latch stops nothing in the firmware (agxw_g15_boot_fault
++     * returns before stop_asc_request). When the firmware is in phase 1, waiting
++     * for the host, lift the latch and answer it; a handshake that fails puts the
++     * latch back and the loss proceeds as before. */
++    BOOLEAN lifted = FALSE;
++    if (St->Boot != NULL && St->Boot->config.is_g15c != 0u && St->Adapter != NULL &&
++        St->Adapter->StartMode == AGXW_START_MODE_G16_RENDER &&
++        St->Boot->faulted && !St->Boot->running && !St->Boot->powered_off &&
++        InterlockedCompareExchange(&St->Lost, 0, 0) == 0 &&
++        KeGetCurrentIrql() == PASSIVE_LEVEL && agxw_g15_boot_phase(St->Boot) == 1u)
++    {
++        St->Boot->faulted = 0u;
++        St->Boot->running = 1u;
++        lifted = TRUE;
++    }
+     if (St->Boot != NULL && St->Boot->running && !St->Boot->faulted &&
+         InterlockedCompareExchange(&St->Lost, 0, 0) == 0 &&
+         KeGetCurrentIrql() == PASSIVE_LEVEL && agxw_g15_boot_phase(St->Boot) == 1u)
+@@ -5509,6 +5575,8 @@
+         struct agxw_g17_job *rjob = St->SharedJob != NULL ? St->SharedJob : Job;
+         if (rjob != NULL && rjob->published && AgxwG17rV27JobRecover(rjob) == 0)
+         {
++            if (lifted)
++                (VOID)InterlockedIncrement(&g_AgxwLatchedRecoveries);
+             (VOID)InterlockedIncrement(&St->G15Recoveries);
+             (VOID)InterlockedExchange(&St->TimeoutPending, 0);
+             AgxwG17rDropAfterRecoveryLocked(St, TRUE, 0u);
+@@ -5527,6 +5595,11 @@
+             return;
+         }
+     }
++    if (lifted)
++    {
++        St->Boot->faulted = 1u;
++        St->Boot->running = 0u;
++    }
+     if (slot != 0u && slot < AGXW_G17R_SLOTS && St->Vm[slot].Process != NULL)
+     {
+         PAGXW_PROCESS proc = (PAGXW_PROCESS)St->Vm[slot].Process;
+diff -ruN --strip-trailing-cr a/drivers/AppleAgxWddm/core/agxw_unified_resources.h b/drivers/AppleAgxWddm/core/agxw_unified_resources.h
+--- a/drivers/AppleAgxWddm/core/agxw_unified_resources.h	2026-12-21 09:04:12.000000000 -0300
++++ b/drivers/AppleAgxWddm/core/agxw_unified_resources.h	2026-12-21 15:13:08.303463329 -0300
+@@ -17,7 +17,8 @@
+  * 32 MiB aligned, 32 MiB..1 GiB, 42-bit DRAM, disjoint from OS RAM). */
+ #define AGXW_UNIFIED_LOCAL_POOL_ALIGN (UINT64_C(32) << 20)
+ #define AGXW_UNIFIED_LOCAL_POOL_MIN_SIZE (UINT64_C(32) << 20)
+-#define AGXW_UNIFIED_LOCAL_POOL_MAX_SIZE (UINT64_C(1) << 30)
++/* DualBootM4: 8 GiB (upstream 1 GiB); every consumer is a 64-bit range check. */
++#define AGXW_UNIFIED_LOCAL_POOL_MAX_SIZE (UINT64_C(8) << 30)
+ struct agxw_unified_resource {
+     uint64_t start, length;
+     uint32_t flags;

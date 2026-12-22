@@ -4,6 +4,7 @@
 param([switch]$Gpu, [string]$Modo = '2560x1440@120')
 Set-Location C:\Users\<usuario>\dbm
 $idd = 'ROOT\DISPLAY\0000'; $agx = 'ACPI\AURA8132\0'
+powershell -NoProfile -ExecutionPolicy Bypass -File ajustes-clave.ps1
 function GpuOk { [bool]((cmd /c "dx11-clear.exe 2>&1" | select -Last 1) -match 'RESULTADO OK') }
 $ok = GpuOk
 if (-not $ok -and $Gpu) {

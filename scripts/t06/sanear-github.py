@@ -21,7 +21,9 @@ def clean(t):
     n = 0
     for rx, rep in PRIV:
         t, k = rx.subn(rep, t); n += k
-    for rx, rep in ((re.compile(r'\bluke\b'), '<usuario>'),
+    for rx, rep in ((re.compile(r'(?i)\bcesar\b'), '<disco>'),   # etiqueta del pendrive = nombre de pila
+                    (re.compile(r'(?i)<nombre>|<nombre>'), '<nombre>'),
+                    (re.compile(r'\bluke\b'), '<usuario>'),
                     (re.compile(r'\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b'), '<MAC>'),
                     (re.compile(r'[\w.+-]+@(?:gmail|hotmail|outlook|yahoo|icloud|proton)[\w.-]*', re.I), '<correo>')):
         t, k = rx.subn(rep, t); n += k

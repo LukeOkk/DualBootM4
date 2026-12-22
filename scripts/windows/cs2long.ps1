@@ -8,6 +8,8 @@ $a = New-ScheduledTaskAction -Execute 'C:\Program Files (x86)\Steam\steam.exe' -
 # Las opciones de lanzamiento de Steam llevan -vulkan (va al final y gana): D3D11 se lanza directo
 $tn = 'dbm-cs2'
 if ($Api -eq 'dx11') { $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c C:\Users\<usuario>\dbm\cs2dx11.cmd'; $tn = 'dbm-cs2dx' }
+if ($Api -eq 'vkd') { $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c C:\Users\<usuario>\dbm\cs2vk.cmd'; $tn = 'dbm-cs2vk' }
+if ($Api -eq 'vkl') { $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c C:\Users\<usuario>\dbm\cs2vklog.cmd'; $tn = 'dbm-cs2vkl' }
 $p = New-ScheduledTaskPrincipal -UserId '<usuario>' -LogonType Interactive
 Add-Content $log ("api={0}" -f $Api)
 # Prioridad 4 (normal): por defecto las tareas van a 7 (por debajo de lo normal) y el juego cae a nucleos E

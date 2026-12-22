@@ -1,0 +1,17 @@
+--- a/src/aurora/vulkan/hk_device_memory.c
++++ b/src/aurora/vulkan/hk_device_memory.c
+@@ -93,7 +93,13 @@
+    const uint64_t commit = st.ullAvailPageFile > HK_COMMIT_EXTRA
+                               ? st.ullAvailPageFile - HK_COMMIT_EXTRA
+                               : 0;
+-   *available = MIN2((uint64_t)st.ullAvailPhys, commit);
++   /* DualBootM4 (21-dic): commit only. Free physical RAM dips under the reserve
++    * for moments while Windows pages (CS2 with ~1.4 GiB "free" and 5.8 GiB of
++    * commit left had a 3 MiB DEVICE_LOCAL allocation refused, and the engine's
++    * fallback path ended in a GPU fault). With the local GPU pool most of these
++    * allocations do not even take system RAM. Commit is the limit that cannot
++    * be paged around; physical pressure is the memory manager's to handle. */
++   *available = commit;
+    return true;
+ #else
+    return os_get_available_system_memory(available);

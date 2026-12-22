@@ -1,0 +1,336 @@
+--- a/src/aurora/lib/agx_device_d3dkmt.c	2026-12-21 22:01:22.574529813 -0300
++++ b/src/aurora/lib/agx_device_d3dkmt.c	2026-12-21 22:01:54.517492890 -0300
+@@ -366,6 +366,206 @@
+ }
+ 
+ /* -------------------------------------------------------------------------
++ * DualBootM4 diagnostics, AURORA_STALL_LOG=1: a watchdog thread reports every
++ * CPU fence wait that has been blocked for more than 3 s (fence handle, the
++ * value it waits for and the value the fence holds), together with the most
++ * recent GPU-side waits and submits, so a frozen application shows which
++ * fence never advanced.
++ * ------------------------------------------------------------------------- */
++struct d3dkmt_stall_slot {
++   volatile LONG used;
++   volatile LONG reported;
++   DWORD tid;
++   uint32_t handle;
++   uint32_t count;
++   uint32_t what;
++   uint64_t value;
++   const volatile uint64_t *cur;
++   ULONGLONG start;
++};
++struct d3dkmt_stall_ev {
++   DWORD tid;
++   uint32_t kind; /* 'G' gpu wait, 'S' submit */
++   uint32_t ctx;
++   uint32_t n;
++   uint32_t h[3];
++   uint64_t v[3];
++   ULONGLONG t;
++};
++static struct d3dkmt_stall_slot d3dkmt_stall_slots[64];
++/* Timed waits that keep expiring on the same fence value (a caller polling in a loop). */
++struct d3dkmt_stall_poll {
++   uint32_t handle;
++   uint32_t what;
++   uint64_t value;
++   const volatile uint64_t *cur;
++   ULONGLONG first;
++   ULONGLONG last;
++   uint32_t times;
++   uint32_t reported;
++   DWORD tid;
++};
++static struct d3dkmt_stall_poll d3dkmt_stall_polls[16];
++static volatile LONG d3dkmt_stall_poll_lock;
++static struct d3dkmt_stall_ev d3dkmt_stall_evs[64];
++static volatile LONG d3dkmt_stall_ev_n;
++static volatile LONG d3dkmt_stall_mode; /* 0 unknown, 1 off, 2 on */
++
++static DWORD WINAPI
++d3dkmt_stall_thread(LPVOID arg)
++{
++   (void)arg;
++   for (;;) {
++      Sleep(1500);
++      const ULONGLONG now = GetTickCount64();
++      bool fresh = false;
++      for (unsigned i = 0; i < 64; i++) {
++         struct d3dkmt_stall_slot *sl = &d3dkmt_stall_slots[i];
++         if (sl->used != 2 || now - sl->start < 3000 || sl->reported)
++            continue;
++         sl->reported = 1;
++         fresh = true;
++         d3dkmt_log_flushed("stall: t=%llu cpu-wait tid=%lu what=%u fence=0x%x n=%u want=%llu has=%llu for=%llu ms\n",
++                            (unsigned long long)now, (unsigned long)sl->tid, sl->what,
++                            sl->handle, sl->count, (unsigned long long)sl->value,
++                            (unsigned long long)(sl->cur ? *sl->cur : 0),
++                            (unsigned long long)(now - sl->start));
++      }
++      for (unsigned i = 0; i < 16; i++) {
++         struct d3dkmt_stall_poll *pl = &d3dkmt_stall_polls[i];
++         if (pl->times == 0 || pl->reported || pl->last - pl->first < 3000 || now - pl->last > 3000)
++            continue;
++         pl->reported = 1;
++         fresh = true;
++         d3dkmt_log_flushed("stall: t=%llu poll-wait tid=%lu what=%u fence=0x%x want=%llu has=%llu timeouts=%u over=%llu ms\n",
++                            (unsigned long long)now, (unsigned long)pl->tid, pl->what, pl->handle,
++                            (unsigned long long)pl->value,
++                            (unsigned long long)(pl->cur ? *pl->cur : 0), pl->times,
++                            (unsigned long long)(pl->last - pl->first));
++      }
++      if (!fresh)
++         continue;
++      const LONG end = d3dkmt_stall_ev_n;
++      for (LONG k = (end > 40 ? end - 40 : 0); k < end; k++) {
++         const struct d3dkmt_stall_ev *e = &d3dkmt_stall_evs[k & 63];
++         d3dkmt_log_flushed("stall:   %c t=%llu tid=%lu ctx=0x%x n=%u [0x%x>=%llu] [0x%x>=%llu] [0x%x>=%llu]\n",
++                            (int)e->kind, (unsigned long long)e->t, (unsigned long)e->tid,
++                            e->ctx, e->n, e->h[0], (unsigned long long)e->v[0], e->h[1],
++                            (unsigned long long)e->v[1], e->h[2], (unsigned long long)e->v[2]);
++      }
++   }
++   return 0;
++}
++
++static bool
++d3dkmt_stall_on(void)
++{
++   LONG m = d3dkmt_stall_mode;
++   if (m == 0) {
++      const char *e = getenv("AURORA_STALL_LOG");
++      m = (e != NULL && e[0] == '1') ? 2 : 1;
++      if (InterlockedCompareExchange(&d3dkmt_stall_mode, m, 0) == 0 && m == 2) {
++         HANDLE th = CreateThread(NULL, 0, d3dkmt_stall_thread, NULL, 0, NULL);
++         if (th != NULL)
++            CloseHandle(th);
++      }
++   }
++   return m == 2;
++}
++
++static int
++d3dkmt_stall_enter(unsigned what, const agx_kmt_handle *handles,
++                   const volatile uint64_t *const *current, const uint64_t *values,
++                   uint32_t count)
++{
++   if (!d3dkmt_stall_on() || count == 0)
++      return -1;
++   for (unsigned i = 0; i < 64; i++) {
++      struct d3dkmt_stall_slot *sl = &d3dkmt_stall_slots[i];
++      if (InterlockedCompareExchange(&sl->used, 1, 0) != 0)
++         continue;
++      sl->reported = 0;
++      sl->tid = GetCurrentThreadId();
++      sl->what = what;
++      sl->handle = (uint32_t)handles[0];
++      sl->count = count;
++      sl->value = values[0];
++      sl->cur = current ? current[0] : NULL;
++      sl->start = GetTickCount64();
++      sl->used = 2;
++      return (int)i;
++   }
++   return -1;
++}
++
++static void
++d3dkmt_stall_leave(int slot)
++{
++   if (slot < 0)
++      return;
++   struct d3dkmt_stall_slot *sl = &d3dkmt_stall_slots[slot];
++   if (sl->reported)
++      d3dkmt_log_flushed("stall: t=%llu resumed tid=%lu fence=0x%x want=%llu after=%llu ms\n",
++                         (unsigned long long)GetTickCount64(), (unsigned long)sl->tid, sl->handle,
++                         (unsigned long long)sl->value,
++                         (unsigned long long)(GetTickCount64() - sl->start));
++   sl->used = 0;
++}
++
++static void
++d3dkmt_stall_timeout(unsigned what, agx_kmt_handle handle, uint64_t value,
++                     const volatile uint64_t *cur)
++{
++   if (!d3dkmt_stall_on())
++      return;
++   while (InterlockedCompareExchange(&d3dkmt_stall_poll_lock, 1, 0) != 0)
++      YieldProcessor();
++   const ULONGLONG now = GetTickCount64();
++   struct d3dkmt_stall_poll *pick = NULL, *oldest = &d3dkmt_stall_polls[0];
++   for (unsigned i = 0; i < 16; i++) {
++      struct d3dkmt_stall_poll *pl = &d3dkmt_stall_polls[i];
++      if (pl->times != 0 && pl->handle == (uint32_t)handle && pl->value == value) {
++         pick = pl;
++         break;
++      }
++      if (pl->last < oldest->last)
++         oldest = pl;
++   }
++   if (pick == NULL) {
++      pick = oldest;
++      memset(pick, 0, sizeof(*pick));
++      pick->handle = (uint32_t)handle;
++      pick->value = value;
++      pick->first = now;
++   }
++   pick->what = what;
++   pick->cur = cur;
++   pick->tid = GetCurrentThreadId();
++   pick->last = now;
++   pick->times++;
++   d3dkmt_stall_poll_lock = 0;
++}
++
++static void
++d3dkmt_stall_event(uint32_t kind, uint32_t ctx, const agx_kmt_handle *h, const uint64_t *v,
++                   uint32_t n)
++{
++   if (!d3dkmt_stall_on())
++      return;
++   const LONG k = InterlockedIncrement(&d3dkmt_stall_ev_n) - 1;
++   struct d3dkmt_stall_ev *e = &d3dkmt_stall_evs[k & 63];
++   e->tid = GetCurrentThreadId();
++   e->kind = kind;
++   e->ctx = ctx;
++   e->n = n;
++   for (unsigned i = 0; i < 3; i++) {
++      e->h[i] = (h != NULL && i < n) ? (uint32_t)h[i] : 0;
++      e->v[i] = (v != NULL && i < n) ? v[i] : 0;
++   }
++   e->t = GetTickCount64();
++}
++
++/* -------------------------------------------------------------------------
+  * Error mapping and waits.
+  * ------------------------------------------------------------------------- */
+ int
+@@ -489,6 +689,14 @@
+    return ret;
+ }
+ 
++static int
++d3dkmt_wait_cpu_event_inner(struct agx_d3dkmt_winsys *ws,
++                            const agx_kmt_handle *kmt,
++                            const volatile uint64_t *const *current,
++                            const uint64_t *values, uint32_t count,
++                            bool wait_any, uint32_t timeout_ms,
++                            uint32_t *first_signaled);
++
+ int
+ agx_d3dkmt_wait_cpu_event(struct agx_d3dkmt_winsys *ws,
+                           const agx_kmt_handle *kmt,
+@@ -497,6 +705,34 @@
+                           bool wait_any, uint32_t timeout_ms,
+                           uint32_t *first_signaled)
+ {
++   const int slot = d3dkmt_stall_enter(2u, kmt, current, values, count);
++   const int ret = d3dkmt_wait_cpu_event_inner(ws, kmt, current, values, count, wait_any,
++                                               timeout_ms, first_signaled);
++   const int saved_errno = errno;
++   if (ret != 0 && saved_errno == ETIME && count != 0) {
++      /* Report the first fence of the set that has not reached its value. */
++      uint32_t k = 0;
++      for (uint32_t i = 0; i < count; i++) {
++         if (current != NULL && current[i] != NULL && *current[i] < values[i]) {
++            k = i;
++            break;
++         }
++      }
++      d3dkmt_stall_timeout(2u, kmt[k], values[k], current ? current[k] : NULL);
++   }
++   d3dkmt_stall_leave(slot);
++   errno = saved_errno;
++   return ret;
++}
++
++static int
++d3dkmt_wait_cpu_event_inner(struct agx_d3dkmt_winsys *ws,
++                            const agx_kmt_handle *kmt,
++                            const volatile uint64_t *const *current,
++                            const uint64_t *values, uint32_t count,
++                            bool wait_any, uint32_t timeout_ms,
++                            uint32_t *first_signaled)
++{
+    if (timeout_ms == AGX_D3DKMT_INFINITE) {
+       errno = EINVAL;
+       return -1;
+@@ -586,11 +822,36 @@
+    return -1;
+ }
+ 
++static int
++d3dkmt_wait_fence_inner(struct agx_d3dkmt_winsys *ws, agx_kmt_handle fence,
++                        const volatile uint64_t *fence_cpu, uint64_t value,
++                        uint32_t timeout_ms);
++
+ int
+ agx_d3dkmt_wait_fence(struct agx_d3dkmt_winsys *ws, agx_kmt_handle fence,
+                       const volatile uint64_t *fence_cpu, uint64_t value,
+                       uint32_t timeout_ms)
+ {
++   if (timeout_ms == 0 || (fence_cpu != NULL && *fence_cpu >= value))
++      return d3dkmt_wait_fence_inner(ws, fence, fence_cpu, value, timeout_ms);
++   const agx_kmt_handle h[1] = {fence};
++   const uint64_t v[1] = {value};
++   const volatile uint64_t *c[1] = {fence_cpu};
++   const int slot = d3dkmt_stall_enter(1u, h, c, v, 1);
++   const int ret = d3dkmt_wait_fence_inner(ws, fence, fence_cpu, value, timeout_ms);
++   const int saved_errno = errno;
++   if (ret != 0 && saved_errno == ETIME)
++      d3dkmt_stall_timeout(1u, fence, value, fence_cpu);
++   d3dkmt_stall_leave(slot);
++   errno = saved_errno;
++   return ret;
++}
++
++static int
++d3dkmt_wait_fence_inner(struct agx_d3dkmt_winsys *ws, agx_kmt_handle fence,
++                        const volatile uint64_t *fence_cpu, uint64_t value,
++                        uint32_t timeout_ms)
++{
+    const agx_kmt_handle handles[1] = {fence};
+    const uint64_t values[1] = {value};
+    const volatile uint64_t *current[1] = {fence_cpu};
+@@ -897,6 +1158,7 @@
+       .ObjectHandleArray = objs,
+       .MonitoredFenceValueArray = vals,
+    };
++   d3dkmt_stall_event('g', (uint32_t)hContext, objs, vals, n);
+    agx_kmt_status st = ws->fns.WaitForSynchronizationObjectFromGpu(&wait);
+    if (AGX_KMT_SUCCESS(st)) {
+       if (unlikely(agx_perfstats_on)) {
+@@ -4733,6 +4995,7 @@
+          .ObjectHandleArray = waits,
+          .MonitoredFenceValueArray = wait_values,
+       };
++      d3dkmt_stall_event('G', (uint32_t)wait.hContext, waits, wait_values, n_wait);
+       agx_kmt_status st = ws->fns.WaitForSynchronizationObjectFromGpu(&wait);
+       if (!AGX_KMT_SUCCESS(st)) {
+          d3dkmt_log_flushed("agxw-v6: defer-flush gpu-wait failed status=0x%08x objects=%u ctx=0x%x\n",
+@@ -4751,6 +5014,7 @@
+       .BroadcastContextCount = 1,
+       .BroadcastContext = {hContext},
+    };
++   d3dkmt_stall_event('S', (uint32_t)cmd.BroadcastContext[0], NULL, NULL, 0);
+    agx_kmt_status st = ws->fns.SubmitCommand(&cmd);
+    AGX_PERF_INC(submits);
+    if (!AGX_KMT_SUCCESS(st)) {
+@@ -5792,6 +6056,7 @@
+          .ObjectHandleArray = waits,
+          .MonitoredFenceValueArray = wait_values,
+       };
++      d3dkmt_stall_event('G', (uint32_t)wait.hContext, waits, wait_values, n_wait);
+       agx_kmt_status st = ws->fns.WaitForSynchronizationObjectFromGpu(&wait);
+       if (!AGX_KMT_SUCCESS(st)) {
+          if (agx_d3dkmt_v6_first(ws, AGX_D3DKMT_V6_GPU_WAIT))
+@@ -5813,6 +6078,7 @@
+       .BroadcastContext = {ctx->hContext},
+    };
+ 
++   d3dkmt_stall_event('S', (uint32_t)cmd.BroadcastContext[0], NULL, NULL, 0);
+    agx_kmt_status st = ws->fns.SubmitCommand(&cmd);
+    AGX_PERF_INC(submits);
+    if (ws->v6_log) {

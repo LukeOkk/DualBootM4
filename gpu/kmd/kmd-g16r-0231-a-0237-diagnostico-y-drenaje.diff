@@ -1,0 +1,328 @@
+diff -ru a/AppleAgxWddm/core/agxw_g15_job.c b/AppleAgxWddm/core/agxw_g15_job.c
+--- a/AppleAgxWddm/core/agxw_g15_job.c	2026-12-21 09:04:12.000000000 -0300
++++ b/AppleAgxWddm/core/agxw_g15_job.c	2026-12-21 22:39:19.625474564 -0300
+@@ -3960,9 +3960,35 @@
+     return agxw_g15_job_check_compute_vm(job, job->vm, payload, bytes);
+ }
+ 
++/* DualBootM4 (0.2.2.13) diagnostics. g_agxw_g15_max_inflight_override: live cap on
++ * renders in flight (registry AgxwPipelineDepthLive, 0 = the job's own depth).
++ * g_agxw_g15_pb_fault: the shared parameter-buffer manager record as it stood at the
++ * newest fault: [0] faults captured, [1] 'PBSN', [2..81] record +0x000..+0x13f,
++ * [82..85] record +0x200..+0x20f (AgxwPbFault). */
++volatile uint32_t g_agxw_g15_max_inflight_override;
++volatile uint32_t g_agxw_g15_pb_fault[86];
++/* 0.2.2.15: queue state at the newest fault (AgxwQFault): [0] faults, [1] 'QSNP',
++ * then for TA, FS, compute: qstate DONE, READ, WRITE, firmware stamp, user stamp,
++ * target stamp, host head; [23] draw ordinal, [24] compute ordinal, [25] renders and
++ * [26] computes in flight, [27] order count, [28..31] waited ordinals (TA<-compute,
++ * TA<-FS, FS<-compute, compute<-FS); [32..39] head render (ta_stamp, fs_stamp,
++ * ta_start, ta_head, fs_start, fs_head, flags, width | height << 16); [40..43] head
++ * compute (cp_stamp, cp_start, cp_head, flags). */
++volatile uint32_t g_agxw_g15_q_fault[96];
++/* 0.2.2.16: [44] head compute elapsed ms, [45..46] its start timestamp (work +0x7ec),
++ * [47] head render elapsed ms, [48..59] head compute barrier +0x00..+0x2f, [60..71]
++ * head render TA barrier (compute hold), [72..83] head render TA barrier (previous FS).
++ * g_agxw_g15_cross_drain (registry AgxwCrossDrain, live): bit 0 = a compute is not
++ * pipelined behind renders in flight, bit 1 = a render is not pipelined behind computes
++ * in flight; the caller then drains first, so no cross-queue firmware barrier is used. */
++volatile uint32_t g_agxw_g15_cross_drain;
++
+ static uint32_t g15_render_pipeline_limit(const struct agxw_g17_job *job)
+ {
+     uint32_t d = (job != NULL) ? job->ops.max_inflight : 0u;
++    uint32_t live = g_agxw_g15_max_inflight_override;
++    if (live != 0u && live <= G15_UNITS)
++        return live;
+     if (d == 0u || d > G15_UNITS)
+         return G15_UNITS;
+     return d;
+@@ -5479,6 +5505,8 @@
+      * (including RT computes on the independent CDM/cp_pool engine) once any
+      * in-flight InitBM render (boot gen 1 or post-recovery) has completed;
+      * drain before/after any RT/SCS render. */
++    if ((g_agxw_g15_cross_drain & 2u) != 0u && gs->cp_inflight_count > 0u)
++        return 0;
+     return job->generation > 0u && gs->pb_exposed != 0u &&
+            gs->prev_render_was_initbm == 0u &&
+            gs->order_count > 0u && gs->order_count < G15_TOTAL_INFLIGHT &&
+@@ -5500,6 +5528,8 @@
+      * conflicts with non-RT compute on the compute engine (never with same-VM
+      * non-RT renders); drain across RT <-> non-RT compute and RT render. */
+     int is_rt = compute_payload_is_rt(payload, bytes);
++    if ((g_agxw_g15_cross_drain & 1u) != 0u && gs->inflight_count > 0u)
++        return 0;
+     int render_ok = (gs->inflight_rt_render == 0u &&
+                      (gs->inflight_count == 0u ||
+                       (gs->pb_exposed != 0u && gs->prev_render_was_initbm == 0u &&
+@@ -5874,6 +5904,100 @@
+ 
+     if (gs == NULL || bs == NULL)
+         return;
++    if (gs->pb_records.mem.cpu != NULL)
++    {
++        const uint8_t *pbr = (const uint8_t *)gs->pb_records.mem.cpu;
++        g_agxw_g15_pb_fault[0]++;
++        g_agxw_g15_pb_fault[1] = 0x4e534250u; /* 'PBSN' */
++        for (uint32_t i = 0; i < 80u; i++)
++            g_agxw_g15_pb_fault[2u + i] = get32_v(pbr, (size_t)i * 4u);
++        for (uint32_t i = 0; i < 4u; i++)
++            g_agxw_g15_pb_fault[82u + i] = get32_v(pbr, 0x200u + (size_t)i * 4u);
++    }
++    {
++        struct g15_queue *qs[3] = {&gs->q_ta, &gs->q_fs, &gs->q_cp};
++        volatile uint32_t *o = g_agxw_g15_q_fault;
++        o[0]++;
++        o[1] = 0x504e5351u; /* 'QSNP' */
++        for (uint32_t q = 0; q < 3u; q++)
++        {
++            volatile uint32_t *w = &o[2u + q * 7u];
++            const uint8_t *st = (const uint8_t *)qs[q]->qstate.mem.cpu;
++            w[0] = st != NULL ? get32_v(st, QSTATE_DONE) : 0u;
++            w[1] = st != NULL ? get32_v(st, QSTATE_READ) : 0u;
++            w[2] = st != NULL ? get32_v(st, QSTATE_WRITE) : 0u;
++            w[3] = qs[q]->fw_stamp.mem.cpu != NULL ? read_fw_stamp(qs[q]) : 0u;
++            w[4] = qs[q]->user_stamp.mem.cpu != NULL
++                       ? get32_v((const uint8_t *)qs[q]->user_stamp.mem.cpu, 0u)
++                       : 0u;
++            w[5] = qs[q]->target_stamp;
++            w[6] = qs[q]->head;
++        }
++        o[23] = gs->draw_ordinal;
++        o[24] = gs->compute_ordinal;
++        o[25] = gs->inflight_count;
++        o[26] = gs->cp_inflight_count;
++        o[27] = gs->order_count;
++        o[28] = gs->ta_waited_cp_ord;
++        o[29] = gs->ta_waited_fs_ord;
++        o[30] = gs->fs_waited_cp_ord;
++        o[31] = gs->cp_waited_fs_ord;
++        for (uint32_t i = 32u; i < 44u; i++)
++            o[i] = 0u;
++        if (gs->inflight_count > 0u)
++        {
++            const struct g15_inflight_render *h = &gs->inflight[gs->inflight_head % G15_UNITS];
++            o[32] = h->ta_stamp;
++            o[33] = h->fs_stamp;
++            o[34] = h->ta_start;
++            o[35] = h->ta_head;
++            o[36] = h->fs_start;
++            o[37] = h->fs_head;
++            o[38] = h->flags;
++            o[39] = (uint32_t)h->width | ((uint32_t)h->height << 16);
++        }
++        for (uint32_t i = 44u; i < 96u; i++)
++            o[i] = 0u;
++        {
++            const uint64_t now_t = now_counter(job->boot);
++            if (gs->cp_inflight_count > 0u)
++            {
++                const struct g15_inflight_compute *c = &gs->cp_inflight[gs->cp_inflight_head % G15_CP_UNITS];
++                o[40] = c->cp_stamp;
++                o[41] = c->cp_start;
++                o[42] = c->cp_head;
++                o[43] = c->flags;
++                o[44] = (uint32_t)(((now_t >= c->since) ? (now_t - c->since) : 0u) >> 10); /* ticks / 1024 */
++                if (c->unit < G15_CP_UNITS)
++                {
++                    const struct g15_compute_unit *cu = &gs->compute[c->unit];
++                    if (cu->work.mem.cpu != NULL)
++                    {
++                        o[45] = get32_v((const uint8_t *)cu->work.mem.cpu, 0x7ecu);
++                        o[46] = get32_v((const uint8_t *)cu->work.mem.cpu, 0x7f0u);
++                    }
++                    if (cu->prev_barrier.mem.cpu != NULL)
++                        for (uint32_t i = 0; i < 12u; i++)
++                            o[48u + i] = get32_v((const uint8_t *)cu->prev_barrier.mem.cpu, (size_t)i * 4u);
++                }
++            }
++            if (gs->inflight_count > 0u)
++            {
++                const struct g15_inflight_render *h = &gs->inflight[gs->inflight_head % G15_UNITS];
++                o[47] = (uint32_t)(((now_t >= h->since) ? (now_t - h->since) : 0u) >> 10);
++                if (h->unit < G15_UNITS)
++                {
++                    const struct g15_render_unit *ru = &gs->render[h->unit];
++                    if (ru->prev_barrier.mem.cpu != NULL)
++                        for (uint32_t i = 0; i < 12u; i++)
++                            o[60u + i] = get32_v((const uint8_t *)ru->prev_barrier.mem.cpu, (size_t)i * 4u);
++                    if (ru->fs_prev_barrier.mem.cpu != NULL)
++                        for (uint32_t i = 0; i < 12u; i++)
++                            o[72u + i] = get32_v((const uint8_t *)ru->fs_prev_barrier.mem.cpu, (size_t)i * 4u);
++                }
++            }
++        }
++    }
+     fl = agxw_g15_boot_fault_log(job->boot);
+     if (fl == NULL)
+         return;
+diff -ru a/AppleAgxWddm/core/agxw_g16_boot.c b/AppleAgxWddm/core/agxw_g16_boot.c
+--- a/AppleAgxWddm/core/agxw_g16_boot.c	2026-12-21 09:04:12.000000000 -0300
++++ b/AppleAgxWddm/core/agxw_g16_boot.c	2026-12-21 20:57:51.017113716 -0300
+@@ -1542,6 +1542,16 @@
+     }
+ }
+ 
++/* DualBootM4 (0.2.2.12) live diagnostics, published by the KMD as AgxwFwEventKinds,
++ * AgxwFwEventTail and AgxwFwLogTail: how many firmware events of each kind arrived, the
++ * last four that were not stage flags (kind 1), and the last four log-ring records. The
++ * persisted trace only holds what the start saw. */
++volatile uint32_t g_agxw_g16_event_kinds[16];
++volatile uint32_t g_agxw_g16_event_tail[4][18];
++volatile uint32_t g_agxw_g16_event_tail_count;
++volatile uint32_t g_agxw_g16_log_tail[4][18];
++volatile uint32_t g_agxw_g16_log_tail_count;
++
+ static int drain_ring(struct agxw_g16_boot *b, volatile uint8_t *state, volatile uint8_t *ring,
+                       uint32_t slots, uint32_t ring_offset, uint32_t *count, int events)
+ {
+@@ -1557,6 +1567,14 @@
+         uint32_t kind = rd32(rec, 0);
+         if (events)
+         {
++            g_agxw_g16_event_kinds[kind < 16u ? kind : 15u]++;
++            if (kind != 1u)
++            {
++                uint32_t slot = g_agxw_g16_event_tail_count & 3u;
++                for (unsigned i = 0; i < 18u; i++)
++                    g_agxw_g16_event_tail[slot][i] = rd32(rec, i * 4u);
++                g_agxw_g16_event_tail_count++;
++            }
+             b->trace.event_types[kind < 8u ? kind : 7u]++;
+             if (b->trace.events == 0u)
+                 for (unsigned i = 0; i < 18u; i++)
+@@ -1585,6 +1603,13 @@
+         }
+         else if (count == &b->trace.stats_records)
+             capture_stats(&b->trace, rec, kind);
++        else if (count == &b->trace.log_records)
++        {
++            uint32_t slot = g_agxw_g16_log_tail_count & 3u;
++            for (unsigned i = 0; i < 18u; i++)
++                g_agxw_g16_log_tail[slot][i] = rd32(rec, i * 4u);
++            g_agxw_g16_log_tail_count++;
++        }
+         else if (slots == 512u && kind != 5u && st == 0)
+             st = AGXW_G16_ERR_PROTOCOL; /* ktrace: only type 5 is qualified */
+         (*count)++;
+diff -ru a/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c b/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c
+--- a/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c	2026-12-21 09:04:12.000000000 -0300
++++ b/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c	2026-12-21 23:10:28.160838276 -0300
+@@ -2391,6 +2391,17 @@
+         p->window_lengths[AGXW_G17_WINDOW_SGX] = AGXW_G16_SGX_SIZE;
+         p->window_lengths[AGXW_G17_WINDOW_GFX] = AGXW_G16_ASC_SIZE;
+         p->gfx_data_view = (PUCHAR)(uintptr_t)engine->config.regions[AGXW_G16_REGION_DATA].cpu;
++        {
++            /* 0.2.2.17 (J773g, G16G): a render is not pipelined behind computes still in
++             * flight; the caller drains them first. The firmware barrier that would hold the
++             * geometry pass behind a compute (type 1 on the compute stamp, event 0xf) is not
++             * always woken on this firmware: the pass stays unstarted although the compute
++             * and the previous fragment pass have completed, the next compute waits for that
++             * render, and the firmware ends with a TIMEOUT event on slot 0x70. Reproduced with
++             * the CS2 main menu on Vulkan (22-dic); the driver value AgxwCrossDrain overrides. */
++            extern volatile uint32_t g_agxw_g15_cross_drain;
++            g_agxw_g15_cross_drain = 2u;
++        }
+         p->render_split_promote_us = 500u;
+         p->render_gpc_perf = 1u;
+         p->render_pb_blocks = AGXW_G17_JOB_PB_BLOCKS_MAX;
+diff -ru a/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c b/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c
+--- a/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c	2026-12-21 19:39:29.000000000 -0300
++++ b/AppleAgxWddm/km/AppleAgxWddmUnifiedRender.c	2026-12-21 22:38:58.021557762 -0300
+@@ -1674,6 +1674,53 @@
+         RtlInitUnicodeString(&name, L"AgxwLatchedRecoveries");
+         (VOID)ZwSetValueKey(Key, &name, 0, REG_DWORD, &v, (ULONG)sizeof(v));
+         {
++            /* 0.2.2.12: firmware events and log records seen since the start (core/agxw_g16_boot.c). */
++            extern volatile uint32_t g_agxw_g16_event_kinds[16];
++            extern volatile uint32_t g_agxw_g16_event_tail[4][18];
++            extern volatile uint32_t g_agxw_g16_event_tail_count;
++            extern volatile uint32_t g_agxw_g16_log_tail[4][18];
++            extern volatile uint32_t g_agxw_g16_log_tail_count;
++            static uint32_t evCopy[2 + 4 * 18];
++            RtlInitUnicodeString(&name, L"AgxwFwEventKinds");
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_BINARY, (PVOID)g_agxw_g16_event_kinds, 16u * sizeof(uint32_t));
++            evCopy[0] = g_agxw_g16_event_tail_count; evCopy[1] = 0x54564547u; /* 'GEVT' */
++            RtlCopyMemory(&evCopy[2], (PVOID)g_agxw_g16_event_tail, sizeof(uint32_t) * 4u * 18u);
++            RtlInitUnicodeString(&name, L"AgxwFwEventTail");
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_BINARY, evCopy, (ULONG)sizeof(evCopy));
++            evCopy[0] = g_agxw_g16_log_tail_count; evCopy[1] = 0x474f4c47u; /* 'GLOG' */
++            RtlCopyMemory(&evCopy[2], (PVOID)g_agxw_g16_log_tail, sizeof(uint32_t) * 4u * 18u);
++            RtlInitUnicodeString(&name, L"AgxwFwLogTail");
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_BINARY, evCopy, (ULONG)sizeof(evCopy));
++        }
++        {
++            /* 0.2.2.13: parameter-buffer record at the newest fault, and the live depth cap. */
++            extern volatile uint32_t g_agxw_g15_pb_fault[86];
++            extern volatile uint32_t g_agxw_g15_max_inflight_override;
++            ULONG depthLive = 0u;
++            {
++                extern volatile uint32_t g_agxw_g15_q_fault[96];
++                extern volatile uint32_t g_agxw_g15_cross_drain;
++                ULONG crossDrain = 0u;
++                RtlInitUnicodeString(&name, L"AgxwQFault");
++                (VOID)ZwSetValueKey(Key, &name, 0, REG_BINARY, (PVOID)g_agxw_g15_q_fault,
++                                    96u * sizeof(uint32_t));
++                if (St->Adapter != NULL &&
++                    AgxwReadDriverKeyDword(St->Adapter->PhysicalDeviceObject, L"AgxwCrossDrain", &crossDrain))
++                    g_agxw_g15_cross_drain = crossDrain;
++            }
++            RtlInitUnicodeString(&name, L"AgxwPbFault");
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_BINARY, (PVOID)g_agxw_g15_pb_fault, 86u * sizeof(uint32_t));
++            if (St->Adapter != NULL &&
++                AgxwReadDriverKeyDword(St->Adapter->PhysicalDeviceObject, L"AgxwPipelineDepthLive", &depthLive))
++                g_agxw_g15_max_inflight_override = depthLive;
++        }
++        {
++            extern volatile LONG g_AgxwLoseWaitedHalt;
++            v = (ULONG)InterlockedCompareExchange(&g_AgxwLoseWaitedHalt, 0, 0);
++            RtlInitUnicodeString(&name, L"AgxwLoseWaitedHalt");
++            (VOID)ZwSetValueKey(Key, &name, 0, REG_DWORD, &v, (ULONG)sizeof(v));
++        }
++        {
+             extern volatile LONG g_AgxwDropsSkipped;
+             v = (ULONG)InterlockedCompareExchange(&g_AgxwDropsSkipped, 0, 0);
+             RtlInitUnicodeString(&name, L"AgxwDropsSkipped");
+@@ -5540,6 +5587,8 @@
+ static VOID AgxwG17rDropAfterRecoveryLocked(AGXW_G17R_STATE *St, BOOLEAN DropAll, ULONG FaultSlot);
+ /* Recoveries that had to lift the core's fault latch first (AgxwLatchedRecoveries). */
+ volatile LONG g_AgxwLatchedRecoveries;
++/* Losses that waited for the firmware to finish halting before recovering (AgxwLoseWaitedHalt). */
++volatile LONG g_AgxwLoseWaitedHalt;
+ 
+ static VOID AgxwG17rLose(AGXW_G17R_STATE *St, struct agxw_g17_job *Job, LONG Result)
+ {
+@@ -5558,6 +5607,33 @@
+      * for the host, lift the latch and answer it; a handshake that fails puts the
+      * latch back and the loss proceeds as before. */
+     BOOLEAN lifted = FALSE;
++    /* 0.2.2.14: the firmware announces a timeout or fault on its event ring a
++     * moment before it halts (Linux g16: HALT_ENTER_TIMEOUT, 100 ms). When the
++     * submit path is what drains that event, the publish fails and we get here
++     * with the firmware still in phase 0: the loss was final and, on G16R, a
++     * bugcheck (0x116 P3 phase 0, stage 17, result 0x83; 21-dic 21:26). If a
++     * new fault/timeout/channel-error event arrived since the last loss, give
++     * the firmware up to 300 ms to reach phase 1 before deciding. */
++    if (St->Boot != NULL && St->Boot->config.is_g15c != 0u && St->Adapter != NULL &&
++        St->Adapter->StartMode == AGXW_START_MODE_G16_RENDER && !St->Boot->powered_off &&
++        InterlockedCompareExchange(&St->Lost, 0, 0) == 0 &&
++        KeGetCurrentIrql() == PASSIVE_LEVEL && agxw_g15_boot_phase(St->Boot) != 1u)
++    {
++        extern volatile uint32_t g_agxw_g16_event_kinds[16];
++        static uint32_t seenHaltEvents;
++        const uint32_t haltEvents = g_agxw_g16_event_kinds[0] + g_agxw_g16_event_kinds[4] +
++                                    g_agxw_g16_event_kinds[8];
++        if (haltEvents != seenHaltEvents)
++        {
++            LARGE_INTEGER step;
++            step.QuadPart = -50000; /* 5 ms */
++            for (ULONG i = 0u; i < 60u && agxw_g15_boot_phase(St->Boot) != 1u; i++)
++                (VOID)KeDelayExecutionThread(KernelMode, FALSE, &step);
++            if (agxw_g15_boot_phase(St->Boot) == 1u)
++                (VOID)InterlockedIncrement(&g_AgxwLoseWaitedHalt);
++        }
++        seenHaltEvents = haltEvents;
++    }
+     if (St->Boot != NULL && St->Boot->config.is_g15c != 0u && St->Adapter != NULL &&
+         St->Adapter->StartMode == AGXW_START_MODE_G16_RENDER &&
+         St->Boot->faulted && !St->Boot->running && !St->Boot->powered_off &&

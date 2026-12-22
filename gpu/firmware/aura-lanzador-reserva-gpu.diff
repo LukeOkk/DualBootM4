@@ -1,0 +1,63 @@
+--- proxy-adopt/aura/hv/__init__.py.antes-pool	2026-12-21 15:11:41.296719249 -0300
++++ proxy-adopt/aura/hv/__init__.py	2026-12-21 15:11:41.354749802 -0300
+@@ -2906,6 +2906,52 @@
+         self.windows_t8132_quirks_sent = True
+         print(f"Windows J773g: quirks={quirks['spec']!r} ({quirks['origin']}) handed to the resident")
+ 
++    def _windows_j773g_gpu_pool(self):
++        """DualBootM4: DBM_GPU_POOL=base:size (hex) names one range of guest RAM for the GPU's
++        native local memory. Mu reserves it and publishes it as the tenth resource of AURA8132
++        (/chosen/aura,windows-gpu-pool-j773g = <u64 base, u64 size>). Unset: no property."""
++        import os as _os
++        name = "aura,windows-gpu-pool-j773g"
++        chosen = self.adt["/chosen"]
++        chosen._properties.pop(name, None)
++        chosen._types.pop(name, None)
++        spec = _os.environ.get("DBM_GPU_POOL", "").strip()
++        if not spec:
++            return
++        base, size = (int(part, 0) for part in spec.split(":"))
++        align = 32 << 20
++        ram_lo = self.u.ba.phys_base
++        ram_hi = self.u.ba.phys_base + self.u.ba.mem_size
++        if (size <= 0 or size > 8 << 30 or base % align or size % align or
++                not (ram_lo <= base and base + size <= ram_hi)):
++            raise ValueError(f"DBM_GPU_POOL {spec!r}: needs 32 MiB alignment, at most 8 GiB, inside "
++                             f"guest RAM [{ram_lo:#x}, {ram_hi:#x})")
++        # Nothing iBoot or the launcher placed may sit inside it.
++        busy = []
++        memory = self.adt["/chosen/memory-map"]
++        for key, value in list(getattr(memory, "_properties", {}).items()):
++            if isinstance(value, (bytes, bytearray)) and len(value) == 16:
++                start, length = struct.unpack("<QQ", value)
++            else:
++                try:
++                    start, length = value
++                except (TypeError, ValueError):
++                    continue
++            if length and start < base + size and base < start + length:
++                busy.append(f"{key} [{start:#x}, +{length:#x})")
++        for label, start, length in (
++                ("Mu handoff", 0x10220000000, 0x404000),
++                ("USB4 DART identity", 0x10210000000, 0x1000000),
++                ("Mu workspace", ram_hi - 0x8000000, 0x8000000)):
++            if start < base + size and base < start + length:
++                busy.append(f"{label} [{start:#x}, +{length:#x})")
++        if busy:
++            raise ValueError(f"DBM_GPU_POOL {spec!r} overlaps " + ", ".join(busy))
++        value = struct.pack("<QQ", base, size)
++        chosen._properties[name] = value
++        chosen._types[name] = (Bytes(len(value)), False)
++        print(f"Windows GPU j773g-v1: local pool [{base:#x}, +{size:#x}) -> /chosen/{name}")
++
+     def setup_adt(self):
+         if self.windows:
+             self._strip_windows_usb_nodes()
+@@ -2913,6 +2959,7 @@
+                 from ..j773g_probe_gpu import apply_gpu_marker
+                 apply_gpu_marker(self.adt, self.windows_gpu_j773g)
+                 print("Windows GPU j773g-v1: /chosen/aura,windows-gpu-j773g-v1 = 1")
++                self._windows_j773g_gpu_pool()
+             self._windows_j773g_audio()
+             self._windows_j773g_bootlog()
+             self._windows_j773g_winboot()

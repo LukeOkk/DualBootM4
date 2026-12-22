@@ -1,0 +1,198 @@
+--- mu/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c.antes-pool	2026-12-21 15:10:57.550148455 -0300
++++ mu/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c	2026-12-21 15:11:04.250016716 -0300
+@@ -22,6 +22,7 @@
+ #include <Library/ArmPlatformLib.h>
+ #include <Library/DebugLib.h>
+ #include <Library/HobLib.h>
++#include <Library/BaseMemoryLib.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/PcdLib.h>
+ #include <Library/IoLib.h>
+@@ -30,6 +31,7 @@
+ 
+ #include <AppendedRamdisk.h>
+ #include <IndustryStandard/AuraDcpAdopt.h>
++#include <IndustryStandard/AuraJ813GpuPool.h>
+ 
+ #if NTASI_ENABLE_WIRELESS_DART_HANDOFF && defined (NTASI_J773G_RUNTIME_ACPI) && NTASI_J773G_RUNTIME_ACPI
+ #define J773G_WIRELESS_HANDOFF  1
+@@ -362,6 +364,124 @@
+ }
+ 
+ //Borrowed from ArmPlatformPkg
++//
++// J773g local GPU memory pool (DualBootM4). The launcher names one range of
++// guest RAM in /chosen/aura,windows-gpu-pool-j773g = <u64 base, u64 size>.
++// It is taken out of system memory here (EfiReservedMemoryType in the map
++// Windows gets) and described in the same GUID HOB the J813 pool uses;
++// AuraJ773gGpuDevice.c publishes it as the tenth QWordMemory of AURA8132 and
++// the WDDM driver hands it to VidMm as a native 16 KiB local segment, so GPU
++// buffers placed there need no shadow copies. Absent or invalid: no pool,
++// nine resources, exactly as before.
++//
++#define AURA_J773G_GPU_POOL_PROPERTY  "aura,windows-gpu-pool-j773g"
++#define AURA_J773G_GPU_POOL_MAX_SIZE  0x200000000ULL  /* 8 GiB */
++#define AURA_J773G_GPU_POOL_CHUNK     0x40000000ULL   /* ReserveMemoryRegion takes a UINT32 size */
++
++STATIC
++VOID
++ReserveJ773gGpuPool (
++  VOID
++  )
++{
++  STATIC CONST EFI_GUID  PoolGuid = AURA_J813_GPU_POOL_HOB_GUID;
++  CONST UINT8            *Record;
++  CONST UINT32           *Id;
++  UINTN                  Length;
++  UINT64                 Base;
++  UINT64                 Size;
++  UINT64                 Done;
++  UINT64                 Chunk;
++  BOOLEAN                Inside;
++  EFI_PEI_HOB_POINTERS   Hob;
++  AURA_J813_GPU_POOL     Pool;
++
++  Length = 0;
++  Id     = dt_get_prop ("/chosen", "chip-id", &Length);
++  if ((Id == NULL) || (Length != sizeof (*Id)) || (*Id != 0x8132U)) {
++    return;
++  }
++
++  Length = 0;
++  Id     = dt_get_prop ("/chosen", "board-id", &Length);
++  if ((Id == NULL) || (Length != sizeof (*Id)) || (*Id != 0x2AU)) {
++    return;
++  }
++
++  Length = 0;
++  Record = dt_get_prop ("/chosen", AURA_J773G_GPU_POOL_PROPERTY, &Length);
++  if ((Record == NULL) || (Length != 2 * sizeof (UINT64))) {
++    return;
++  }
++
++  CopyMem (&Base, Record, sizeof (Base));
++  CopyMem (&Size, Record + sizeof (Base), sizeof (Size));
++  if ((Size == 0) || (Size > AURA_J773G_GPU_POOL_MAX_SIZE) || (Base > MAX_UINT64 - Size) ||
++      (((Base | Size) & (AURA_J813_GPU_POOL_ALIGNMENT - 1)) != 0))
++  {
++    DEBUG ((DEBUG_ERROR, "J773g GPU pool: [0x%lx, +0x%lx) refused (size or alignment)\n", Base, Size));
++    return;
++  }
++
++  // The whole range must lie inside one system memory resource, or nothing is taken.
++  Inside  = FALSE;
++  Hob.Raw = GetHobList ();
++  while ((Hob.Raw = GetNextHob (EFI_HOB_TYPE_RESOURCE_DESCRIPTOR, Hob.Raw)) != NULL) {
++    if ((Hob.ResourceDescriptor->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
++        (Base >= Hob.ResourceDescriptor->PhysicalStart) &&
++        (Base + Size <= Hob.ResourceDescriptor->PhysicalStart + Hob.ResourceDescriptor->ResourceLength))
++    {
++      Inside = TRUE;
++      break;
++    }
++
++    Hob.Raw = GET_NEXT_HOB (Hob);
++  }
++
++  if (!Inside) {
++    DEBUG ((DEBUG_ERROR, "J773g GPU pool: [0x%lx, +0x%lx) is not inside one system memory range\n", Base, Size));
++    return;
++  }
++
++  // No memory allocation made so far (FD, UEFI region, stacks) may touch it.
++  Hob.Raw = GetHobList ();
++  while ((Hob.Raw = GetNextHob (EFI_HOB_TYPE_MEMORY_ALLOCATION, Hob.Raw)) != NULL) {
++    UINT64  Start = Hob.MemoryAllocation->AllocDescriptor.MemoryBaseAddress;
++    UINT64  End   = Start + Hob.MemoryAllocation->AllocDescriptor.MemoryLength;
++
++    if ((Start < Base + Size) && (Base < End)) {
++      DEBUG ((DEBUG_ERROR, "J773g GPU pool: [0x%lx, +0x%lx) overlaps an allocation at 0x%lx\n", Base, Size, Start));
++      return;
++    }
++
++    Hob.Raw = GET_NEXT_HOB (Hob);
++  }
++
++  for (Done = 0; Done < Size; Done += Chunk) {
++    Chunk = MIN (Size - Done, AURA_J773G_GPU_POOL_CHUNK);
++    if (!ReserveMemoryRegion (Base + Done, (UINT32)Chunk)) {
++      DEBUG ((DEBUG_ERROR, "J773g GPU pool: reserving 0x%lx failed after 0x%lx bytes\n", Base + Done, Done));
++      return;
++    }
++  }
++
++  Pool.Signature       = AURA_J813_GPU_POOL_SIGNATURE;
++  Pool.Version         = AURA_J813_GPU_POOL_VERSION;
++  Pool.StructureSize   = sizeof (Pool);
++  Pool.Base            = Base;
++  Pool.Size            = Size;
++  Pool.GuestMemoryBase = PcdGet64 (PcdSystemMemoryBase);
++  Pool.GuestMemoryTop  = PcdGet64 (PcdSystemMemoryBase) + PcdGet64 (PcdSystemMemorySize);
++  Pool.Reserved        = 0;
++  if (BuildGuidDataHob (&PoolGuid, &Pool, sizeof (Pool)) == NULL) {
++    DEBUG ((DEBUG_ERROR, "J773g GPU pool: HOB unavailable; the range stays reserved and unused\n"));
++    return;
++  }
++
++  DEBUG ((DEBUG_INFO, "J773g GPU pool: [0x%lx, 0x%lx) reserved\n", Base, Base + Size));
++}
++
++
+ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 UefiMemorySize)
+ {
+   ARM_MEMORY_REGION_DESCRIPTOR  *MemoryTable;
+@@ -653,6 +773,8 @@
+ 
+   ReserveDcpAdoptRanges (FdTop, UefiMemoryBase, UefiMemorySize);
+ 
++  ReserveJ773gGpuPool ();
++
+   InitMmu (MemoryTable);
+ 
+   if (FeaturePcdGet (PcdPrePiProduceMemoryTypeInformationHob)) {
+--- mu/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gGpuDevice.c.antes-pool	2026-12-21 15:10:57.558059501 -0300
++++ mu/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AuraJ773gGpuDevice.c	2026-12-21 15:10:57.608737206 -0300
+@@ -34,6 +34,10 @@
+ #include "AuraAcpiPatchHelpers.h"
+ #endif
+ #include "AuraJ773gGpuDevice.h"
++#ifndef AURA_J773G_GPU_HOST_TEST
++#include <Library/HobLib.h>
++#include <IndustryStandard/AuraJ813GpuPool.h>
++#endif
+ 
+ #define G16_PAGE         0x4000ULL
+ #define G16_DRAM_BASE    0x10000000000ULL
+@@ -689,6 +693,32 @@
+     Status           = (AuraJ773gGpuEmit (&Plan, &Emitter) == 0) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+   }
+ 
++  //
++  // DualBootM4: the local GPU memory pool MemoryPeim reserved (if any) is the
++  // tenth QWordMemory, after the nine the start reads. It is published only
++  // when the HOB is well formed and the range is wholly outside system memory.
++  //
++  if (!EFI_ERROR (Status)) {
++    STATIC CONST EFI_GUID     PoolGuid = AURA_J813_GPU_POOL_HOB_GUID;
++    EFI_HOB_GUID_TYPE         *PoolHob;
++    CONST AURA_J813_GPU_POOL  *Pool;
++
++    PoolHob = GetFirstGuidHob (&PoolGuid);
++    if ((PoolHob != NULL) && (GET_GUID_HOB_DATA_SIZE (PoolHob) >= sizeof (*Pool))) {
++      Pool = GET_GUID_HOB_DATA (PoolHob);
++      if ((Pool->Signature == AURA_J813_GPU_POOL_SIGNATURE) && (Pool->Version == AURA_J813_GPU_POOL_VERSION) &&
++          (Pool->Size != 0) && (Pool->Base <= MAX_UINT64 - Pool->Size) &&
++          (((Pool->Base | Pool->Size) & (AURA_J813_GPU_POOL_ALIGNMENT - 1)) == 0) &&
++          !AuraAcpiOverlapsSystemMemory (Pool->Base, Pool->Size))
++      {
++        Status = (AmlMemory (&Aml, Pool->Base, Pool->Size) == 0) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
++        DEBUG ((DEBUG_INFO, "J773g GPU: local pool [0x%lx, +0x%lx) published: %r\n", Pool->Base, Pool->Size, Status));
++      } else {
++        DEBUG ((DEBUG_WARN, "J773g GPU: local pool HOB refused, nine resources\n"));
++      }
++    }
++  }
++
+   if (!EFI_ERROR (Status)) {
+     Status = AmlSerializeDefinitionBlock (Table, &Blob);
+   }

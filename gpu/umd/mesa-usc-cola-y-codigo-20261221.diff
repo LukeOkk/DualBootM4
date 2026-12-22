@@ -1,0 +1,187 @@
+--- a/src/aurora/vulkan/hk_device.c	2026-12-21 19:57:56.711105339 -0300
++++ b/src/aurora/vulkan/hk_device.c	2026-12-21 19:57:56.762187462 -0300
+@@ -610,7 +610,36 @@
+    dev->vm_status_mirror.word = word;
+ }
+ 
+-#define HK_CODE_CHUNK_SIZE (1024 * 1024)
++/* DualBootM4 (21-dic): 4 MiB chunks. With 1 MiB chunks a game whose shaders are
++ * several hundred KiB each (CS2) left most of every chunk unused when the next
++ * shader did not fit, and standalone Vulkan's half of the USC window (2 GiB,
++ * 64 KiB of guard per BO) ran out: "Failed to allocate BO VMA ... Shader code",
++ * then vkCreateGraphicsPipelines -> VK_ERROR_OUT_OF_DEVICE_MEMORY. */
++#define HK_CODE_CHUNK_SIZE (4 * 1024 * 1024)
++#ifdef _WIN32
++/* AURORA_CODE_STATS=1: one stderr line every 64 chunks and on every failure. */
++static uint32_t hk_code_chunks, hk_code_oversized, hk_code_failures;
++static uint64_t hk_code_bytes, hk_code_chunk_bytes;
++static void
++hk_code_stats(const char *why, size_t size)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("AURORA_CODE_STATS");
++      on = e != NULL && e[0] == '1';
++   }
++   if (!on)
++      return;
++   fprintf(stderr, "hk-code: %s size=%zu chunks=%u oversized=%u failures=%u "
++                   "code=%llu MiB reserved=%llu MiB\n",
++           why, size, hk_code_chunks, hk_code_oversized, hk_code_failures,
++           (unsigned long long)(hk_code_bytes >> 20),
++           (unsigned long long)(hk_code_chunk_bytes >> 20));
++   fflush(stderr);
++}
++#else
++#define hk_code_stats(why, size) ((void)0)
++#endif
+ #define HK_CODE_ALIGNMENT  256
+ /* Keep a mapped zeroed safety tail at the end of every executable shader BO so
+  * AGX3 USC I-cache / ldshdr_fetch_span prefetch (up to 3x128 B = 384 B) can
+@@ -635,8 +664,17 @@
+          agx_bo_create(&dev->dev, alloc_size, 0, code_flags, "Shader code");
+       if (!bo || !agx_bo_map(bo)) {
+          agx_bo_unreference(&dev->dev, bo);
++#ifdef _WIN32
++         p_atomic_inc(&hk_code_failures);
++         hk_code_stats("oversized FAILED", size);
++#endif
+          return NULL;
+       }
++#ifdef _WIN32
++      p_atomic_inc(&hk_code_oversized);
++      p_atomic_add(&hk_code_bytes, size);
++      p_atomic_add(&hk_code_chunk_bytes, alloc_size);
++#endif
+       memset((uint8_t *)agx_bo_map(bo) + size, 0, HK_CODE_TAIL_PAD);
+       (void)agx_bo_sync_for_device(bo, size, HK_CODE_TAIL_PAD);
+       *offset = 0;
+@@ -654,6 +692,9 @@
+       struct agx_bo *bo = heap->chunk;
+       agx_bo_reference(bo);
+       simple_mtx_unlock(&heap->lock);
++#ifdef _WIN32
++      p_atomic_add(&hk_code_bytes, size);
++#endif
+       return bo;
+    }
+    simple_mtx_unlock(&heap->lock);
+@@ -665,8 +706,18 @@
+                     "Shader code");
+    if (!new_chunk || !agx_bo_map(new_chunk)) {
+       agx_bo_unreference(&dev->dev, new_chunk);
++#ifdef _WIN32
++      p_atomic_inc(&hk_code_failures);
++      hk_code_stats("chunk FAILED", size);
++#endif
+       return NULL;
+    }
++#ifdef _WIN32
++   p_atomic_add(&hk_code_bytes, size);
++   p_atomic_add(&hk_code_chunk_bytes, HK_CODE_CHUNK_SIZE);
++   if ((p_atomic_inc_return(&hk_code_chunks) & 63u) == 0u)
++      hk_code_stats("chunks", size);
++#endif
+    memset((uint8_t *)agx_bo_map(new_chunk) +
+              (HK_CODE_CHUNK_SIZE - HK_CODE_TAIL_PAD),
+           0, HK_CODE_TAIL_PAD);
+--- a/src/aurora/lib/agx_device_d3dkmt.c	2026-12-21 19:57:56.715894291 -0300
++++ b/src/aurora/lib/agx_device_d3dkmt.c	2026-12-21 20:10:12.836049930 -0300
+@@ -1132,6 +1132,10 @@
+    return true;
+ }
+ 
++/* Extra mapped bytes after bo->size that d3dkmt_bo_alloc() put in the allocation
++ * it is about to adopt (same thread, consumed by d3dkmt_adopt_allocation()). */
++static __thread size_t d3dkmt_usc_tail_pending;
++
+ static struct agx_bo *
+ d3dkmt_adopt_allocation(
+    struct agx_device *dev, size_t size, size_t align, enum agx_bo_flags flags,
+@@ -1208,10 +1212,23 @@
+    if (!(flags & AGX_BO_READONLY))
+       bind |= DRM_ASAHI_BIND_WRITE;
+ 
+-   if (agx_bo_bind(dev, bo, bo->va->addr, bo->size, 0, bind)) {
++   /* DualBootM4 (21-dic): d3dkmt_bo_alloc made the allocation of a USC-window BO
++    * one guard longer than bo->size. Map that tail too, so the VA guard after
++    * the BO is backed by (zero-filled) memory of the same allocation: the
++    * firmware's USC fetch reads up to 384 B past the last word, and on the
++    * G16G an unmapped read there halts it (GPU fault at <BO end>+0x80..0x380,
++    * CS2). The whole VA (BO + guard) is then what agx_bo_free() unbinds. */
++   size_t usc_tail = d3dkmt_usc_tail_pending;
++   d3dkmt_usc_tail_pending = 0;
++   if (usc_tail != 0 && (va != NULL || bo->va->size_B != bo->size + usc_tail))
++      usc_tail = 0;
++
++   if (agx_bo_bind(dev, bo, bo->va->addr, bo->size + usc_tail, 0, bind)) {
+       agx_bo_free(dev, bo);
+       return NULL;
+    }
++   if (usc_tail != 0)
++      bo->va->guard_bound = true;
+ 
+    __atomic_add_fetch(&dev->bo_table_gen, 1u, __ATOMIC_RELEASE);
+    return bo;
+@@ -1255,6 +1272,7 @@
+ d3dkmt_bo_alloc(struct agx_device *dev, size_t size, size_t align,
+                 enum agx_bo_flags flags, struct agx_va *va)
+ {
++   d3dkmt_usc_tail_pending = 0;
+    struct agx_d3dkmt_winsys *ws = agx_d3dkmt_ws(dev);
+ 
+    /* executable implies low va */
+@@ -1266,12 +1284,20 @@
+       (flags & AGX_BO_SHAREABLE)
+          ? AGX_D3DKMT_EXTERNAL_MEMORY_OPAQUE_WIN32
+          : AGX_D3DKMT_EXTERNAL_MEMORY_NONE;
+-   if (!d3dkmt_create_allocation(ws, size, flags,
++   /* See d3dkmt_adopt_allocation(): a private USC-window BO carries one
++    * guard's worth of extra, mapped memory after its usable size. */
++   const size_t usc_tail =
++      ((flags & AGX_BO_LOW_VA) != 0 && va == NULL &&
++       external_type == AGX_D3DKMT_EXTERNAL_MEMORY_NONE &&
++       dev->guard_size != 0 && (dev->guard_size % 16384) == 0)
++         ? (size_t)dev->guard_size : 0;
++   if (!d3dkmt_create_allocation(ws, size + usc_tail, flags,
+                                  external_type, &record)) {
+       d3dkmt_log_flushed("D3DKMTCreateAllocation2 failed\n");
+       agx_va_free(dev, va, false);
+       return NULL;
+    }
++   d3dkmt_usc_tail_pending = usc_tail;
+ 
+    if (external_type != AGX_D3DKMT_EXTERNAL_MEMORY_NONE) {
+       struct agx_d3dkmt_allocation_info kmd;
+@@ -2314,6 +2340,31 @@
+    if (ret != 0)
+       agx_d3dkmt_mark_device_lost(ws, NULL);
+ 
++   {
++      /* AURORA_USC_LOG=1: every map/unmap inside the USC (shader) window, with the
++       * VA fence it completes at, to match a GPU fault address to a BO lifetime. */
++      static int usc_log = -1;
++      if (usc_log < 0) {
++         const char *e = getenv("AURORA_USC_LOG");
++         usc_log = e != NULL && e[0] == '1';
++      }
++      if (usc_log) {
++         for (uint32_t i = 0; i < nops; ++i) {
++            const uint64_t base = uops[i].MapProtect.BaseAddress;
++            if (base < dev->shader_base || base >= dev->shader_base + (UINT64_C(1) << 32))
++               continue;
++            d3dkmt_log_flushed("usc: t=%llu %s base=0x%llx size=0x%llx fence=%llu done=%llu wait=%d ret=%d\n",
++                               (unsigned long long)GetTickCount64(),
++                               uops[i].OperationType == AGX_KMT_UPDATEGPUVA_UNMAP ? "UNMAP" : "MAP",
++                               (unsigned long long)base,
++                               (unsigned long long)uops[i].MapProtect.SizeInBytes,
++                               (unsigned long long)completion_value,
++                               (unsigned long long)(ws->va_fence_cpu ? *ws->va_fence_cpu : 0ull),
++                               wait_now ? 1 : 0, ret);
++         }
++      }
++   }
++
+    if (ws->v6_log && count == 1 && ops[0].range >= (16u << 20)) {
+       static uint32_t large_bind_events;
+       if (__atomic_fetch_add(&large_bind_events, 1, __ATOMIC_RELAXED) < 128)
