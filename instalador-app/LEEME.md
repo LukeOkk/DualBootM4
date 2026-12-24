@@ -3,9 +3,9 @@
 App de macOS que instala Windows 11 ARM64 en un SSD externo para arrancarlo de forma nativa en un Mac mini M4. Eliges la
 ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, pone los drivers y añade el arranque.
 
-> **Beta para quien sabe recuperar su Mac.** El recorrido entero está probado sobre discos de imagen, no sobre un disco
-> real, y **ningún Mac ha arrancado todavía un Windows instalado con esta app**. Lee «Qué está probado» antes de usarla y
-> ten copia de tus archivos.
+> **Beta para quien sabe recuperar su Mac.** El recorrido entero está probado sobre discos de imagen; en un disco real solo
+> se ha usado «Probar sin instalar», y **ningún Mac ha arrancado todavía un Windows instalado con esta app**. Lee «Qué
+> está probado» antes de usarla y ten copia de tus archivos.
 
 ## Qué necesitas
 
@@ -81,8 +81,9 @@ volúmenes. El SSD externo no lo toca.
 | Instalación completa sobre discos de imagen: Windows, 8 drivers, arranque y perfil | Probada; Windows arranca y se apaga bien en una máquina virtual |
 | Los guiones que reparten los discos, instalan Windows y crean el arranque | Usados el 24-dic-2026 en un Mac y un SSD reales, lanzados a mano; la app lleva una versión adaptada para valer con cualquier SSD |
 | Los drivers y el arranque de aura en un Mac mini M4 | Probados con compilaciones anteriores de este mismo código |
-| Los archivos exactos de esta app en un Mac real | **Sin probar** |
-| La app con permiso de administrador y escribiendo en un SSD real | **Sin probar**: empieza por «Probar sin instalar» |
+| «Probar sin instalar» en un Mac mini M4 con un SSD real | Probada el 24-dic-2026 con la beta 3 |
+| Instalar en un SSD real con la app | **Sin probar**: empieza por «Probar sin instalar» |
+| Arrancar en un Mac real con los archivos exactos de esta app | **Sin probar** |
 | Otro Mac, otro SSD u otra ISO | **Sin probar** |
 
 ## Límites que conviene saber
