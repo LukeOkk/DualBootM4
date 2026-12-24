@@ -1,0 +1,55 @@
+# J773g unattended installation. DISARMED: WinPE only acts on a file named
+# exactly install.cfg next to this one. Copy it to install.cfg, fill in the
+# GUIDs and CONFIRM, and read INSTALL.md first. The file is renamed after its
+# first run (install.cfg.refused-NN / .running / .done / .failed-NN).
+#
+# Windows takes the WHOLE external disk with its own
+# loader: that disk must hold exactly ESP (FAT32) + Microsoft reserved +
+# Windows partition (aura tools/j773g/j773g_disk.py corsair-whole). The host
+# run (install-from-mac.sh, QEMU) writes its own install.cfg with these keys.
+#
+# GPT unique partition GUIDs, from macOS: diskutil info diskXsY, line
+# "Disk / Partition UUID". Never a disk or partition number.
+# TARGET: the Windows partition (Microsoft Basic Data) of the external disk.
+# BOOT_ESP: the ESP of that same disk; bcdboot writes the loader there.
+# ESP: the project ESP (J773GESP) this WinPE booted from; never written but
+# for the evidence and this file's rename.
+J773G_INSTALL=1
+TARGET_PARTITION_GUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+BOOT_ESP_PARTITION_GUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+ESP_PARTITION_GUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+# Must repeat the target GUID: INSTALL-<TARGET_PARTITION_GUID>
+CONFIRM=INSTALL-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+# The external disk is on USB (a front USB-C port on the Mac, usb-storage
+# under host QEMU); no other bus is accepted.
+TARGET_BUS=usb
+# install.wim index: 1 Windows 11 Home, 2 Home Single Language, 3 Pro
+WIM_INDEX=3
+# The index must be this edition (Dism /Get-WimInfo "Edition"):
+WIM_EDITION=Professional
+# YES: NTFS quick format of the target (only if it is RAW, or an EMPTY FAT/exFAT
+# volume whose label equals TARGET_LABEL, or an empty NTFS volume).
+FORMAT_TARGET=YES
+TARGET_LABEL=WINDOWS
+MIN_TARGET_GB=64
+# unattended: no-keyboard OOBE, no network, no Microsoft account: one local
+# administrator OOBE_USER with an EMPTY password and one automatic logon.
+OOBE=unattended
+OOBE_USER=aurora
+TIME_ZONE=Montevideo Standard Time
+#COMPUTER_NAME=J773G-WIN
+# AIC3 HAL extension: force (bind it; the WinPE boot of 2026-12-12 on this Mac
+# loaded it), skip (never: Windows stays on aura's vGIC carrier), auto (only if
+# this WinPE boot loaded it; under host QEMU it never does).
+AICHAL=force
+# none, or shutdown: after its evidence the first logon powers off, under host
+# QEMU only (install-from-mac.sh --first-boot sets it).
+FIRSTLOGON_END=none
+# Optional drivers for the installed Windows (each one dormant until Mu
+# publishes its device): auto = nic,gpu,wifi,display (the G16B probe unarmed),
+# all = those plus audio (AppleAopAudio, policy 3 = probe only), none, or a
+# comma list of nic gpu audio wifi display. A missing or refused package is a
+# warning in result.txt, never a failed install.
+OPTIONAL_DRIVERS=auto
+# Only if the install image is not in \NTASI\media on the project ESP:
+#MEDIA_PARTITION_GUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx

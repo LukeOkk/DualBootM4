@@ -1,0 +1,5 @@
+.build/
+construida/
+capturas/
+__pycache__/
+.DS_Store

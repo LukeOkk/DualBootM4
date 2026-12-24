@@ -1,0 +1,13 @@
+# EFI/Aurora/aura.cfg on the winmu= ESP (the project ESP), read by aura's ESP Stage 2 at every
+# boot, before the CPU probe decides the M5 quirks (aura docs/j773g-windows.md, "ESP
+# configuration"). Edit it from macOS between attempts; the last quirks= line counts.
+#
+#   +name / name   force a quirk on        -name   force it off
+#   m5             all six on               generic all six off     auto (or empty) the probe decides
+#   names: ecv_broken trap_el1_cntpct counter_alias uses_cnthp_el2 soft_gic_cpuif pmu_rescue
+#
+# A typo refuses the whole line (the probe then decides everything) and the panel says why.
+quirks=auto
+# quirks=+soft_gic_cpuif,+pmu_rescue
+# quirks=m5,-counter_alias
+# quirks=generic

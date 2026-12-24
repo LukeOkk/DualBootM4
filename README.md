@@ -18,6 +18,16 @@ Sin datos privados: los identificadores de discos, la IP local y el número de s
 marcadores (`<UUID-ESP-CORSAIR>`, `<UUID-J773GESP>`, `<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
 Para usar los perfiles y guiones hay que volver a poner los valores reales del equipo.
 
+## Instalador de Windows (app, beta, 24-dic-2026)
+
+`instalador-app/` es una app de macOS como la del instalador oficial de Aurora Linux, pero para Windows: eliges la ISO y un
+SSD externo, y ella prepara Windows, borra el SSD, instala, pone los 8 drivers y añade el arranque a este Mac. Descarga en la
+[publicación v0.2.0-beta.2](../../releases/tag/v0.2.0-beta.2-instalador-app); guía, requisitos y límites en
+[`instalador-app/LEEME.md`](instalador-app/LEEME.md).
+
+Está probada entera sobre discos de imagen. **Ningún Mac ha arrancado todavía un Windows instalado con ella**, y arrancarlo
+sigue pidiendo el portátil Linux, que se prepara a mano. Tiene un modo «Probar sin instalar» que no escribe en ningún disco.
+
 ## Instalador de drivers de Windows (beta, 24-dic-2026)
 
 `instalador-windows/` pone los 8 drivers en un Windows de este proyecto ya instalado en el disco externo, desde macOS y en
@@ -44,6 +54,8 @@ Está probado en máquina virtual; falta comprobar el arranque en el Mac real de
 
 | Ruta | Contenido |
 |---|---|
+| `instalador-app/` | App de macOS que instala Windows en un SSD externo (SwiftUI + motor en Python), con sus pruebas y licencias. |
+| `instalador-windows/` | Instalador de solo los drivers, para un Windows que ya está en el SSD. |
 | `aura/aura-j773g.patch` | Todos los cambios a aura contra `aurora-silicon/aura` @ `0eee4ebf6`, incluidos los archivos nuevos `src/j773g_usb4.c` y `src/j773g_usb4.h`. Se aplica con `patch -p1`. |
 | `aura/000N-*.patch` | Los mismos cambios por pasos: HDMI, MSI del túnel USB4 y PatchGuard. `0004-proxyclient-ethernet-m7e.patch`: proxyclient del runner → el de la Ethernet (ganchos de stage 2 atendidos en modo Windows, DART `identity-u4`, registro de la identidad del endpoint). |
 | `aura/0005-proxyclient-radio-guest-top.patch` | Wi-Fi: reserva NWH2 recortada del final de la RAM del invitado (en este Mac todo lo que hay por encima son carveouts de iBoot) y funciones de los endpoints del puerto 0 desde `AAPL,unit-string`. |
