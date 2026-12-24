@@ -133,6 +133,9 @@ struct ContentView: View {
         .task {
             if !modoCaptura { await modelo.cargarEstado() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            modelo.miraPermiso()
+        }
         .sheet(isPresented: $modelo.mostrarConfirmacion) {
             HojaConfirmacion(modelo: modelo, enCaptura: false)
                 .padding(22)

@@ -53,6 +53,12 @@ struct ElegirView: View {
         } else if !modelo.estado.usuario.admin {
             Aviso(icono: "person.fill.xmark", titulo: "Hace falta un usuario administrador",
                   detalle: "Entra en macOS con una cuenta de administrador y abre la app desde ella.")
+        } else if !modelo.accesoTotal {
+            Aviso(icono: "lock.fill", titulo: "Falta un permiso de macOS",
+                  detalle: "Activa DualBootM4 en «Acceso total al disco» y vuelve a abrir la app. Sin eso, macOS no deja leer ni escribir "
+                      + "los discos. Si no sale en la lista, añádela con +.") {
+                Button("Abrir Ajustes") { modelo.abrirAccesoTotal() }.buttonStyle(.bordered)
+            }
         } else if !modelo.estado.herramientas.faltan.isEmpty {
             Aviso(icono: "wrench.and.screwdriver.fill", titulo: "Faltan herramientas",
                   detalle: modelo.estado.herramientas.brew

@@ -22,18 +22,23 @@ ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, 
 1. Descomprime el zip y mueve `DualBootM4.app` a Aplicaciones.
 2. Ábrela. No está firmada con un certificado de Apple, así que macOS la bloquea la primera vez: ve a Ajustes del Sistema,
    Privacidad y seguridad, y pulsa «Abrir igualmente».
-3. Elige la ISO, el disco y tu usuario de Windows.
-4. Pulsa **Probar sin instalar**. Prepara Windows y repasa tus discos con permiso de administrador, sin escribir en ninguno.
+3. Dale **Acceso total al disco**: la app te lleva a Ajustes del Sistema, actívala en la lista y vuelve a abrirla. Sin ese
+   permiso macOS no deja leer ni escribir los discos, ni siquiera con tu contraseña. Al terminar puedes quitárselo.
+4. Elige la ISO, el disco y tu usuario de Windows.
+5. Pulsa **Probar sin instalar**. Prepara Windows y repasa tus discos con permiso de administrador, sin escribir en ninguno.
    Si algo no encaja en tu Mac, sale aquí y no a mitad de camino.
-5. Pulsa **Instalar…** y confirma el borrado. macOS te pide la contraseña al empezar y la app otra vez al final, para
-   cambiar el disco de arranque. No se guarda.
-6. Son unos 15 minutos más la descarga de 3 GB. No desconectes el SSD.
-7. Queda un paso que Apple solo permite con el Mac apagado. La app te lo enseña al terminar:
+6. Pulsa **Instalar…**, confirma el borrado y escribe la contraseña de tu Mac. La app la usa para los discos y, al final,
+   para cambiar el disco de arranque; solo la tiene en memoria mientras trabaja.
+7. Son unos 15 minutos más la descarga de 3 GB. No desconectes el SSD.
+8. Queda un paso que Apple solo permite con el Mac apagado. La app te lo enseña al terminar:
    apaga (no reinicies), mantén pulsado el botón de encendido, elige **AuraJ773G**, escribe `ENROLAR` y pon tu usuario y tu
    contraseña del Mac.
-8. Copia al portátil el perfil que te da la app. Con el portátil conectado, enciende el Mac: él arranca Windows.
+9. Copia al portátil el perfil que te da la app. Con el portátil conectado, enciende el Mac: él arranca Windows.
 
 Si un paso falla, **Reintentar** sigue desde ahí sin repetir lo que ya está hecho.
+
+El permiso de disco vale solo para la versión a la que se lo diste. Si instalas otra, actívala de nuevo; si ya sale activada,
+apágala y enciéndela.
 
 Para volver a macOS: mantén pulsado el botón de encendido y elige **Macintosh HD**.
 
@@ -65,7 +70,8 @@ En Terminal:
 sudo /usr/bin/python3 -I /Applications/DualBootM4.app/Contents/Resources/motor/motor.py deshacer
 ```
 
-Vuelve a poner macOS como disco de arranque y borra solo esos dos volúmenes. El SSD externo no lo toca.
+Terminal también necesita Acceso total al disco. Vuelve a poner macOS como disco de arranque y borra solo esos dos
+volúmenes. El SSD externo no lo toca.
 **Esta orden todavía no se ha probado en un Mac real.**
 
 ## Qué está probado

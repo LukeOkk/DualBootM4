@@ -20,7 +20,6 @@ struct TrabajoInstalacion: Sendable {
 }
 
 struct ResultadoInstalacion: Sendable {
-    var canceladoPorAutorizacion: Bool
     var error: String
     var fin: EventoMotor?
 }
@@ -70,6 +69,67 @@ enum Motor {
         } catch {
             return .fallo("El motor devolvió una respuesta no válida.")
         }
+    }
+
+    // MARK: Permisos
+
+    /// macOS no ofrece una consulta para «Acceso total al disco»: se mira si deja abrir un archivo que protege con él.
+    static func accesoTotal(simulacion: Bool) -> Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["DBM_SIN_PERMISO"] == "1" { return false }
+        #endif
+        if simulacion { return true }
+        let descriptor = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return errno != EPERM }
+        _ = close(descriptor)
+        return true
+    }
+
+    /// Las pruebas ponen aquí un sudo de mentira.
+    private static var otroSudo: String? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["DBM_SUDO"]
+        #else
+        return nil
+        #endif
+    }
+
+    static func pideClave(simulacion: Bool) -> Bool {
+        !simulacion || otroSudo != nil
+    }
+
+    /// Con sudo el motor sigue siendo hijo de la app, y macOS le aplica el permiso de disco que tiene la app. Con osascript lo
+    /// lanza un servicio del sistema, y entonces macOS le niega los discos aunque la app tenga permiso.
+    /// -k: ni aprovecha una autorización anterior ni deja otra guardada.
+    private static func comoAdministrador(_ orden: [String]) -> [String] {
+        [otroSudo ?? "/usr/bin/sudo", "-S", "-k", "-p", "", "--"] + orden
+    }
+
+    /// Una tubería con la contraseña ya escrita: no pasa por los argumentos, ni por el entorno, ni por el disco.
+    private static func entrada(_ clave: String) throws -> Pipe {
+        let tuberia = Pipe()
+        var bytes = Data(clave.utf8)
+        bytes.append(0x0A)
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        try tuberia.fileHandleForWriting.write(contentsOf: bytes)
+        try tuberia.fileHandleForWriting.close()
+        return tuberia
+    }
+
+    static func claveValida(_ clave: String) -> Bool {
+        let orden = comoAdministrador(["/usr/bin/true"]), proceso = Process()
+        proceso.executableURL = URL(fileURLWithPath: orden[0])
+        proceso.arguments = Array(orden.dropFirst())
+        proceso.standardOutput = FileHandle.nullDevice
+        proceso.standardError = FileHandle.nullDevice
+        do {
+            proceso.standardInput = try entrada(clave)
+            try proceso.run()
+        } catch {
+            return false
+        }
+        proceso.waitUntilExit()
+        return proceso.terminationStatus == 0
     }
 
     static func pedirHerramientasDeApple() -> Bool {
@@ -138,46 +198,49 @@ enum Motor {
 
     static func instalar(
         trabajo: TrabajoInstalacion,
+        clave: String?,
         ensayo: Bool,
         simulacion: Bool,
         alEvento: @escaping @Sendable (EventoMotor) -> Void
     ) async -> ResultadoInstalacion {
         await withCheckedContinuation { continuacion in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuacion.resume(returning: conducir(trabajo: trabajo, ensayo: ensayo, simulacion: simulacion, alEvento: alEvento))
+                continuacion.resume(returning: conducir(trabajo: trabajo, clave: clave, ensayo: ensayo, simulacion: simulacion, alEvento: alEvento))
             }
         }
     }
 
     private static func conducir(
         trabajo: TrabajoInstalacion,
+        clave: String?,
         ensayo: Bool,
         simulacion: Bool,
         alEvento: (EventoMotor) -> Void
     ) -> ResultadoInstalacion {
         var orden = ["/usr/bin/python3", "-I", rutaMotor.path, "instalar", "--plan", trabajo.plan.path]
         if ensayo { orden.append("--ensayo") }
-        let proceso = Process(), tuberia = Pipe()
-        if simulacion {
-            proceso.executableURL = URL(fileURLWithPath: orden[0])
-            proceso.arguments = Array(orden.dropFirst()) + ["--simular"]
-        } else {
-            let motivo = ensayo
-                ? "DualBootM4 va a comprobar tus discos. No cambia nada en ellos."
-                : "DualBootM4 va a borrar el disco externo que elegiste, instalar Windows y añadir su arranque a este Mac."
-            let guion = "do shell script \(citaAppleScript(orden.map(citaShell).joined(separator: " "))) "
-                + "with prompt \(citaAppleScript(motivo)) with administrator privileges"
-            proceso.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proceso.arguments = ["-e", guion]
-        }
-        proceso.standardOutput = tuberia
-        proceso.standardError = tuberia
+        if simulacion { orden.append("--simular") }
+        if clave != nil { orden = comoAdministrador(orden) }
+        let proceso = Process()
+        proceso.executableURL = URL(fileURLWithPath: orden[0])
+        proceso.arguments = Array(orden.dropFirst())
 
         let lector = LectorEventos(archivo: trabajo.directorio.appendingPathComponent("eventos.jsonl"))
+        // A un archivo y no a una tubería: así nadie se queda esperando a que la app la lea.
+        let salida = trabajo.directorio.appendingPathComponent("salida.txt")
         do {
+            try Data().write(to: salida)
+            let archivo = try FileHandle(forWritingTo: salida)
+            proceso.standardOutput = archivo
+            proceso.standardError = archivo
+            if let clave {
+                proceso.standardInput = try entrada(clave)
+            } else {
+                proceso.standardInput = FileHandle.nullDevice
+            }
             try proceso.run()
         } catch {
-            return ResultadoInstalacion(canceladoPorAutorizacion: false, error: error.localizedDescription, fin: nil)
+            return ResultadoInstalacion(error: error.localizedDescription, fin: nil)
         }
         while proceso.isRunning {
             lector.leer(alEvento)
@@ -185,12 +248,8 @@ enum Motor {
         }
         lector.leer(alEvento) // lo último se escribe justo antes de salir
 
-        let salida = String(data: tuberia.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return ResultadoInstalacion(
-            canceladoPorAutorizacion: lector.fin == nil && salida.contains("(-128)"),
-            error: String(salida.trimmingCharacters(in: .whitespacesAndNewlines).suffix(400)),
-            fin: lector.fin
-        )
+        let texto = String(decoding: (try? Data(contentsOf: salida)) ?? Data(), as: UTF8.self)
+        return ResultadoInstalacion(error: String(texto.trimmingCharacters(in: .whitespacesAndNewlines).suffix(400)), fin: lector.fin)
     }
 
     static func enviarClave(_ clave: String, en directorio: URL) {
@@ -226,13 +285,6 @@ enum Motor {
 
     static func citaShell(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private static func citaAppleScript(_ value: String) -> String {
-        "\"" + value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n") + "\""
     }
 
     private static func ejecutarPython(_ arguments: [String]) -> Data? {

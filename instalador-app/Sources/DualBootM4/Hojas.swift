@@ -52,20 +52,22 @@ struct HojaConfirmacion: View {
 struct HojaClave: View {
     @ObservedObject var modelo: Modelo
     var enCaptura: Bool
-    @Environment(\.dismiss) private var dismiss
+    @FocusState private var escribiendo: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text("Contraseña de tu Mac")
                 .font(.system(size: 19, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text("macOS la pide para cambiar el disco de arranque. Se usa una vez y no se guarda.")
+            Text(modelo.motivoClave)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("Contraseña", text: $modelo.claveMac)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Contraseña de tu Mac")
+                .focused($escribiendo)
+                .disabled(modelo.comprobandoClave)
                 .onSubmit { continuar() }
             if let error = modelo.errorClave {
                 Text(error)
@@ -75,15 +77,21 @@ struct HojaClave: View {
             }
             HStack(spacing: 9) {
                 Spacer()
+                if modelo.comprobandoClave { ProgressView().controlSize(.small) }
                 Button("Cancelar") { cancelar() }
                     .buttonStyle(.bordered)
                     .keyboardShortcut(.cancelAction)
                 Button("Continuar") { continuar() }
                     .buttonStyle(.borderedProminent)
                     .tint(Tema.acento)
+                    .disabled(!enCaptura && (modelo.claveMac.isEmpty || modelo.comprobandoClave))
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.top, 3)
+        }
+        .onAppear { escribiendo = true }
+        .onChange(of: modelo.comprobandoClave) { _, comprobando in
+            if !comprobando { escribiendo = true }
         }
         .onExitCommand { cancelar() }
         .accessibilityAddTraits(.isModal)
@@ -95,7 +103,6 @@ struct HojaClave: View {
             modelo.pantalla = .instalando
         } else {
             modelo.enviarClave()
-            dismiss()
         }
     }
 
@@ -105,7 +112,6 @@ struct HojaClave: View {
             modelo.pantalla = .instalando
         } else {
             modelo.cancelarClave()
-            dismiss()
         }
     }
 }

@@ -46,9 +46,12 @@ Textos de la interfaz en español, con tildes. Sin signos de exclamación, sin e
    trabajo, comprueba que macOS deja leer los dos discos y que la máquina virtual arranca, y corre los planes de disco, que
    solo leen. No emite `punto_sin_retorno` ni pide la contraseña, y termina con `{"t":"fin","ok":true,"ensayo":true}`.
 
-   Se lanza con `osascript`: `do shell script "…" with administrator privileges with prompt "…"`. Los eventos salen en
-   `<trabajo>/eventos.jsonl` (la interfaz lo sigue leyendo mientras crece; con `--simular` también).
-   Con `--simular` se lanza directamente, sin osascript.
+   Se lanza con `sudo -S -k -p "" -- …`: la interfaz pide la contraseña, la comprueba con `/usr/bin/true` y se la pasa por
+   la entrada estándar. **Con `osascript … with administrator privileges` no funciona**: a la orden la lanza un servicio del
+   sistema (`authtrampoline`), macOS ya no la relaciona con la app y le niega `/dev/rdiskN` aunque la app tenga Acceso
+   total al disco. Con `sudo` sigue siendo hija de la app. La interfaz mira ese permiso antes de dejar empezar.
+   Los eventos salen en `<trabajo>/eventos.jsonl` (la interfaz lo sigue leyendo mientras crece; con `--simular` también) y
+   lo que escriba sudo, en `<trabajo>/salida.txt`. Con `--simular` se lanza directamente, sin sudo.
 
 ## Eventos (una línea JSON cada uno, UTF-8)
 
@@ -56,9 +59,9 @@ Textos de la interfaz en español, con tildes. Sin signos de exclamación, sin e
 - `{"t":"progreso","id":"windows","fraccion":0.42,"texto":"Copiando Windows"}`; `fraccion` puede ser null (indeterminado).
 - `{"t":"punto_sin_retorno"}`: desde aquí el disco externo ya cambió; Cancelar deja de estar disponible.
 - `{"t":"registro","linea":"…"}`: va al registro que se ve en Detalles.
-- `{"t":"pide","que":"clave"}`: la interfaz muestra la hoja de contraseña y escribe la contraseña y un salto de línea en el
-  FIFO `<trabajo>/clave.fifo`. Si la contraseña no vale, el motor vuelve a pedirla con `"error":"…"`. Si la persona cancela,
-  la interfaz escribe solo el salto de línea.
+- `{"t":"pide","que":"clave"}`: la interfaz escribe la contraseña y un salto de línea en el FIFO `<trabajo>/clave.fifo`. La
+  primera vez usa la que ya sirvió para empezar. Si no vale, el motor vuelve a pedirla con `"error":"…"` y entonces la
+  interfaz muestra la hoja. Si la persona cancela, escribe solo el salto de línea.
 - `{"t":"fin","ok":true,"perfil":"RUTA","registro":"CARPETA"}`; `perfil` es el archivo para el portátil Linux.
 - `{"t":"fin","ok":false,"titulo":"…","detalle":"…","cambios":"ninguno|externo|interno","reintentar":true,"registro":"CARPETA"}`.
   Con `reintentar` true, repetir la misma orden con el mismo plan sigue desde la fase que falló.
@@ -68,7 +71,7 @@ Textos de la interfaz en español, con tildes. Sin signos de exclamación, sin e
 Los eventos se escriben antes de que el motor termine: al acabar el proceso hay que leer el archivo una vez más.
 
 Cancelar: la interfaz crea el archivo vacío `<trabajo>/cancelar`. El motor lo respeta aunque se creara antes de que él
-arrancara (mientras macOS pedía la contraseña) y no lo borra: lo quita la interfaz al reintentar.
+arrancara y no lo borra: lo quita la interfaz al reintentar.
 
 ## Fases, en orden (id, título en pantalla)
 

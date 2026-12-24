@@ -13,6 +13,13 @@ struct FlujoTests {
         setenv("DBM_SIMULAR", "1", 1)
         setenv("DBM_SIMULAR_SEGUNDOS", "0.3", 1)
         unsetenv("DBM_SIMULAR_FALLO")
+        unsetenv("DBM_SUDO")
+        unsetenv("DBM_SIN_PERMISO")
+    }
+
+    private func conSudoDePrueba() {
+        let pruebas = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        setenv("DBM_SUDO", pruebas.appendingPathComponent("sudo-de-prueba.sh").path, 1)
     }
 
     /// Deja el modelo en «Revisar», con una ISO de mentira ya elegida.
@@ -136,6 +143,79 @@ struct FlujoTests {
         FileManager.default.createFile(atPath: carpeta.appendingPathComponent("cancelar").path, contents: Data())
         modelo.reintentar()
         try await espera { modelo.pantalla == .ensayado }
+    }
+
+    @Test func pideLaClaveUnaVezYLaUsaTambienAlFinal() async throws {
+        conSudoDePrueba()
+        let modelo = try await listo()
+        defer { limpia(modelo) }
+        modelo.mostrarConfirmacion = true
+        modelo.comenzar(ensayo: false)
+        #expect(!modelo.mostrarConfirmacion && !modelo.mostrarClave && !modelo.trabajando)
+        try await espera { modelo.mostrarClave }
+        modelo.enviarClave() // vacía: ni se intenta
+        #expect(!modelo.comprobandoClave)
+        modelo.claveMac = "otra"
+        modelo.enviarClave()
+        #expect(modelo.comprobandoClave)
+        try await espera { modelo.errorClave != nil }
+        #expect(modelo.mostrarClave && modelo.claveMac.isEmpty && !modelo.trabajando && modelo.pantalla == .revisar)
+        modelo.claveMac = "clave de prueba"
+        modelo.enviarClave()
+        try await espera { modelo.trabajando }
+        #expect(!modelo.mostrarClave && modelo.pantalla == .instalando)
+        var volvioAPedirla = false
+        try await espera {
+            volvioAPedirla = volvioAPedirla || modelo.mostrarClave
+            return modelo.pantalla == .terminar
+        }
+        #expect(!volvioAPedirla)
+        let carpeta = try #require(modelo.carpetaTrabajo)
+        for archivo in try FileManager.default.contentsOfDirectory(at: carpeta, includingPropertiesForKeys: [.isRegularFileKey])
+        where try archivo.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+            #expect(!String(decoding: try Data(contentsOf: archivo), as: UTF8.self).contains("clave de prueba"), "\(archivo.lastPathComponent)")
+        }
+    }
+
+    @Test func cancelarLaClaveDelPrincipioNoEmpiezaNada() async throws {
+        conSudoDePrueba()
+        let modelo = try await listo()
+        defer { limpia(modelo) }
+        modelo.comenzar(ensayo: true)
+        try await espera { modelo.mostrarClave }
+        modelo.claveMac = "a medias"
+        modelo.cancelarClave()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!modelo.mostrarClave && modelo.claveMac.isEmpty && !modelo.trabajando && modelo.carpetaTrabajo == nil && modelo.pantalla == .revisar)
+    }
+
+    @Test func reintentarVuelveAPedirLaClave() async throws {
+        conSudoDePrueba()
+        setenv("DBM_SIMULAR_FALLO", "preparar", 1)
+        let modelo = try await listo()
+        defer { limpia(modelo) }
+        modelo.comenzar(ensayo: true)
+        try await espera { modelo.mostrarClave }
+        modelo.claveMac = "clave de prueba"
+        modelo.enviarClave()
+        try await espera { modelo.pantalla == .error }
+        try await espera { !modelo.trabajando }
+        modelo.reintentar()
+        try await espera { modelo.mostrarClave }
+        #expect(modelo.pantalla == .error && !modelo.trabajando)
+        modelo.claveMac = "clave de prueba"
+        modelo.enviarClave()
+        try await espera { modelo.pantalla == .ensayado }
+    }
+
+    @Test func sinAccesoTotalNoDejaSeguir() async throws {
+        setenv("DBM_SIN_PERMISO", "1", 1)
+        let modelo = Modelo()
+        await modelo.cargarEstado()
+        #expect(modelo.carga == .lista && !modelo.accesoTotal && !modelo.macListo)
+        unsetenv("DBM_SIN_PERMISO")
+        modelo.miraPermiso() // al volver a la app
+        #expect(modelo.accesoTotal && modelo.macListo)
     }
 
     @Test func rechazaLoQueNoEsUnaISO() async throws {

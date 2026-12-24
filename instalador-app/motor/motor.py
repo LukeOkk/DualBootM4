@@ -19,7 +19,7 @@ AQUI = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(AQUI), str(AQUI / "windows")]
 
-VERSION = "0.2.0"
+VERSION = "0.2.0-beta.3"
 MODELO, BUILD = "Mac16,10", "26300.9457"
 ETIQUETA, ESP = "AuraJ773G", "J773GESP"
 BREW = pathlib.Path("/opt/homebrew/bin")
@@ -589,8 +589,8 @@ class Director:
                         os.close(fd)
                 except OSError as e:
                     self.registro("%s: %s" % (que, e))
-                    raise Fallo("macOS no deja leer %s" % que, "En Ajustes del Sistema, Privacidad y seguridad, Acceso total al disco, "
-                                "añade DualBootM4 y reintenta. No se cambió nada.")
+                    raise Fallo("macOS no deja leer %s" % que, "En Ajustes del Sistema, Privacidad y seguridad, Acceso total al disco, apaga y "
+                                "enciende DualBootM4, y vuelve a abrir la app. No se cambió nada.")
                 self.registro("  ok  se puede leer %s%s" % (que, "" if gpt else " (sin tabla GPT)"))
         try:
             q = subprocess.run([str(BREW / "qemu-system-aarch64"), "-machine", "virt", "-accel", "hvf", "-cpu", "host", "-m", "256", "-display", "none",
@@ -975,7 +975,7 @@ class Director:
         try:
             if self.e["externo"]:
                 self.punto_sin_retorno()
-            self.mira_cancelar()                                             # se pudo cancelar mientras macOS pedía la contraseña
+            self.mira_cancelar()                                             # se pudo cancelar antes de que esto arrancara
             self.limpia_viejos()
             for fase in ENSAYO if self.solo_ensayo else FASES:
                 if fase in self.e["hechas"]:

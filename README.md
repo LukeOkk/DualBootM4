@@ -22,7 +22,7 @@ Para usar los perfiles y guiones hay que volver a poner los valores reales del e
 
 `instalador-app/` es una app de macOS como la del instalador oficial de Aurora Linux, pero para Windows: eliges la ISO y un
 SSD externo, y ella prepara Windows, borra el SSD, instala, pone los 8 drivers y añade el arranque a este Mac. Descarga en la
-[publicación v0.2.0-beta.2](../../releases/tag/v0.2.0-beta.2-instalador-app); guía, requisitos y límites en
+[publicación v0.2.0-beta.3](../../releases/tag/v0.2.0-beta.3-instalador-app); guía, requisitos y límites en
 [`instalador-app/LEEME.md`](instalador-app/LEEME.md).
 
 Está probada entera sobre discos de imagen. **Ningún Mac ha arrancado todavía un Windows instalado con ella**, y arrancarlo

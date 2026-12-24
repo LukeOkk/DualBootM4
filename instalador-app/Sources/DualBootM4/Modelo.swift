@@ -171,6 +171,9 @@ final class Modelo: ObservableObject {
     @Published var ensayo = false
     @Published var mensajeAccion: String?
     @Published private(set) var consultando = false
+    @Published private(set) var comprobandoClave = false
+    /// Sin «Acceso total al disco» macOS no deja leer ni escribir los discos, ni siquiera como administrador.
+    @Published private(set) var accesoTotal = true
     /// Si este Mac ya tenía el arranque antes de instalar: entonces puede que ya esté enrolado.
     @Published private(set) var teniaArranque = false
 
@@ -178,6 +181,10 @@ final class Modelo: ObservableObject {
     let esCaptura: Bool
     private var trabajo: TrabajoInstalacion?
     private var recibioFin = false
+    /// Solo en memoria y solo mientras trabaja: abre sudo al empezar y elige el disco de arranque al final.
+    private var clave: String?
+    /// Lo que espera a que haya contraseña. Si no hay nada esperando, la hoja contesta al motor.
+    private var alTenerClave: (() -> Void)?
 
     init(pantallaCaptura: Pantalla? = nil) {
         simulacion = ProcessInfo.processInfo.environment["DBM_SIMULAR"] == "1"
@@ -194,7 +201,7 @@ final class Modelo: ObservableObject {
         serieSeleccionada = estado.discos[0].serie
         usuarioWindows = "ana"
         if captura == .elegirSinISO {
-            estado.herramientas.faltan = ["mtools", "wimlib"]
+            accesoTotal = false
         } else {
             rutaISO = URL(fileURLWithPath: "/Users/Shared/Windows11-arm64.iso")
             iso = ISOInfo(apta: true, build: "26300.9457", idioma: "es-MX", edicion: "Windows 11 Pro")
@@ -224,7 +231,8 @@ final class Modelo: ObservableObject {
 
     /// Todo lo que tiene que estar bien en este Mac antes de elegir disco.
     var macListo: Bool {
-        carga == .lista && estado.mac.compatible && estado.usuario.admin && estado.herramientas.faltan.isEmpty && !Motor.enSitioProvisional
+        carga == .lista && estado.mac.compatible && estado.usuario.admin && accesoTotal && estado.herramientas.faltan.isEmpty
+            && !Motor.enSitioProvisional
     }
 
     var puedeContinuarDisco: Bool {
@@ -232,7 +240,17 @@ final class Modelo: ObservableObject {
         return disco.apto && usuarioValido && hayEspacio
     }
 
+    func miraPermiso() {
+        if !esCaptura { accesoTotal = Motor.accesoTotal(simulacion: simulacion) }
+    }
+
+    func abrirAccesoTotal() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     func cargarEstado() async {
+        miraPermiso()
         guard !esCaptura, !consultando, !trabajando else { return }
         consultando = true
         defer { consultando = false }
@@ -332,30 +350,44 @@ final class Modelo: ObservableObject {
     func comenzar(ensayo: Bool) {
         guard let disco = discoSeleccionado, let rutaISO, iso?.apta == true, puedeContinuarDisco, !trabajando else { return }
         self.ensayo = ensayo
-        teniaArranque = estado.arranque.instalado
-        trabajo = nil
-        fases = [:]
-        registro = []
-        puntoSinRetorno = false
         let usuarioWindows = usuarioWindows, usuarioMac = estado.usuario.nombre
-        ejecutar {
-            try await Task.detached(priority: .userInitiated) {
-                try Motor.prepararTrabajo(iso: rutaISO, serie: disco.serie, usuarioWindows: usuarioWindows, usuarioMac: usuarioMac)
-            }.value
+        conClave {
+            self.teniaArranque = self.estado.arranque.instalado
+            self.trabajo = nil
+            self.fases = [:]
+            self.registro = []
+            self.puntoSinRetorno = false
+            self.ejecutar {
+                try await Task.detached(priority: .userInitiated) {
+                    try Motor.prepararTrabajo(iso: rutaISO, serie: disco.serie, usuarioWindows: usuarioWindows, usuarioMac: usuarioMac)
+                }.value
+            }
         }
     }
 
     /// El mismo plan otra vez: el motor sigue desde la fase que falló.
     func reintentar() {
         guard let trabajo, !trabajando else { return }
-        fases = fases.filter { $0.value != "error" }
-        // Una cancelación que llegó tarde no debe parar el intento nuevo. El motor no la borra: puede ser de este mismo intento.
-        try? FileManager.default.removeItem(at: trabajo.directorio.appendingPathComponent("cancelar"))
-        ejecutar { trabajo }
+        conClave {
+            self.fases = self.fases.filter { $0.value != "error" }
+            // Una cancelación que llegó tarde no debe parar el intento nuevo. El motor no la borra: puede ser de este mismo intento.
+            try? FileManager.default.removeItem(at: trabajo.directorio.appendingPathComponent("cancelar"))
+            self.ejecutar { trabajo }
+        }
+    }
+
+    /// El motor corre como administrador: antes de empezar hay que tener la contraseña, ya comprobada.
+    private func conClave(_ seguir: @escaping () -> Void) {
+        guard Motor.pideClave(simulacion: simulacion) else { return seguir() }
+        // Una hoja no se abre mientras otra se está cerrando.
+        let espera = mostrarConfirmacion ? 0.6 : 0
+        mostrarConfirmacion = false
+        errorClave = nil
+        alTenerClave = seguir
+        DispatchQueue.main.asyncAfter(deadline: .now() + espera) { self.mostrarClave = self.alTenerClave != nil }
     }
 
     private func ejecutar(_ preparar: @escaping () async throws -> TrabajoInstalacion) {
-        let volverA = pantalla
         pantalla = .instalando
         mostrarConfirmacion = false
         trabajando = true
@@ -366,20 +398,19 @@ final class Modelo: ObservableObject {
         errorClave = nil
         mensajeAccion = nil
         Task {
+            defer { clave = nil }
             do {
                 let trabajo = try await preparar()
                 self.trabajo = trabajo
-                textoProgreso = simulacion ? "Simulando" : "Esperando tu autorización"
-                let resultado = await Motor.instalar(trabajo: trabajo, ensayo: ensayo, simulacion: simulacion) { evento in
+                textoProgreso = simulacion ? "Simulando" : "Empezando"
+                let resultado = await Motor.instalar(trabajo: trabajo, clave: clave, ensayo: ensayo, simulacion: simulacion) { evento in
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated { self.procesar(evento) }
                     }
                 }
                 trabajando = false
                 mostrarClave = false
-                if resultado.canceladoPorAutorizacion {
-                    pantalla = volverA == .error ? .error : .revisar
-                } else if !recibioFin {
+                if !recibioFin {
                     if let fin = resultado.fin {
                         procesar(fin)
                     } else {
@@ -409,11 +440,40 @@ final class Modelo: ObservableObject {
     }
 
     func enviarClave() {
-        responderClave(claveMac)
+        let valor = claveMac
+        guard !valor.isEmpty, !comprobandoClave else { return }
+        guard let seguir = alTenerClave else { return responderClave(valor) }
+        comprobandoClave = true
+        errorClave = nil
+        Task {
+            let valida = await Task.detached(priority: .userInitiated) { Motor.claveValida(valor) }.value
+            comprobandoClave = false
+            claveMac = ""
+            guard alTenerClave != nil else { return } // se canceló mientras se comprobaba
+            guard valida else {
+                errorClave = "macOS no aceptó esa contraseña."
+                return
+            }
+            clave = valor
+            alTenerClave = nil
+            mostrarClave = false
+            seguir()
+        }
     }
 
     func cancelarClave() {
-        responderClave("")
+        guard alTenerClave != nil else { return responderClave("") }
+        alTenerClave = nil
+        claveMac = ""
+        errorClave = nil
+        mostrarClave = false
+    }
+
+    var motivoClave: String {
+        if alTenerClave == nil { return "macOS la pide para cambiar el disco de arranque. La app no la guarda." }
+        return ensayo
+            ? "macOS la pide para leer tus discos. No se cambia nada en ellos y la app no la guarda."
+            : "macOS la pide para trabajar con tus discos. La app la recuerda hasta terminar y no la guarda."
     }
 
     private func responderClave(_ valor: String) {
@@ -484,6 +544,8 @@ final class Modelo: ObservableObject {
                 if registro.count > 3000 { registro.removeFirst(registro.count - 3000) }
             }
         case "pide" where evento.que == "clave":
+            if let clave, evento.error == nil { return responderClave(clave) } // la que ya sirvió al empezar
+            clave = nil
             errorClave = evento.error
             textoProgreso = "Falta tu contraseña"
             mostrarDetalles = false
