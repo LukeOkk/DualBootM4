@@ -1,0 +1,169 @@
+; SPDX-License-Identifier: MIT
+;
+; AuroraBcm5776xNet.inf - NetAdapterCx 2.5 Ethernet miniport for the Broadcom
+; BCM57762-A0 (PCI 14e4:1682): the Mac mini M4 (J773g) internal 1 GbE behind
+; T8132 apcie port 2. Template: tools build-aurora-bcm5776x-net-macos.sh
+; replaces arm64 with arm64.
+;
+; Prerequisites outside this package: aura trains apcie port 2 and maps the
+; BAR window Device-nGnRE at stage 2; Mu publishes PCI0/RP02/LAN0 (with
+; MAC0/MAC1) and a correct MCFG; AicHal delivers the MSI (V2M 1506..1601).
+; Without the MSI the driver polls (PollingMode).
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Net
+ClassGuid   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = AuroraBcm5776xNet.cat
+DriverVer   = 12/15/2026,0.1.1.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+AuroraBcm5776xNet.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Models,NTarm64.10.0...26100
+
+[Models.NTarm64.10.0...26100]
+; SUBSYS_168214E4 is this machine's own: live ADT lan-1gb on J773g (ioreg,
+; macOS 26B131) has subsystem-id 0x1682, subsystem-vendor-id 0x14e4,
+; revision-id 0. The generic form matches any subsystem.
+%Bcm57762.DeviceDesc% = Bcm57762_Install, PCI\VEN_14E4&DEV_1682&SUBSYS_168214E4
+%Bcm57762.DeviceDesc% = Bcm57762_Install, PCI\VEN_14E4&DEV_1682
+
+[Bcm57762_Install.NT]
+CopyFiles                 = DriverCopyFiles
+AddReg                    = Ndi.Reg, Params.Reg
+Characteristics           = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
+BusType                   = 5    ; PCIBus
+*IfType                   = 6    ; IF_TYPE_ETHERNET_CSMACD
+*MediaType                = 0    ; NdisMedium802_3
+*PhysicalMediaType        = 14   ; NdisPhysicalMedium802_3
+*IfConnectorPresent       = 1
+*ConnectionType           = 1    ; NET_IF_CONNECTION_DEDICATED
+*DirectionType            = 0    ; NET_IF_DIRECTION_SENDRECEIVE
+*AccessType               = 2    ; NET_IF_ACCESS_BROADCAST
+*HardwareLoopback         = 0
+NumberOfNetworkInterfaces = 1
+
+[Bcm57762_Install.NT.HW]
+AddReg = Interrupt.Reg
+
+[Bcm57762_Install.NT.Services]
+AddService = AuroraBcm5776xNet, %SPSVCINST_ASSOCSERVICE%, Service_Install
+
+[Bcm57762_Install.NT.Wdf]
+KmdfService = AuroraBcm5776xNet, KmdfSection
+
+[KmdfSection]
+KmdfLibraryVersion = 1.33
+
+[Service_Install]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\AuroraBcm5776xNet.sys
+
+[DriverCopyFiles]
+AuroraBcm5776xNet.sys
+
+[Ndi.Reg]
+HKR, Ndi,            Service,    0, "AuroraBcm5776xNet"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[Params.Reg]
+; *SpeedDuplex: advertisement restricted to the chosen mode, still
+; autonegotiated (no forced mode in v0).
+HKR, Ndi\params\*SpeedDuplex,       ParamDesc, 0, %SpeedDuplex%
+HKR, Ndi\params\*SpeedDuplex,       default,   0, "0"
+HKR, Ndi\params\*SpeedDuplex,       type,      0, "enum"
+HKR, Ndi\params\*SpeedDuplex\enum,  "0",       0, %AutoNegotiation%
+HKR, Ndi\params\*SpeedDuplex\enum,  "1",       0, %Speed10Half%
+HKR, Ndi\params\*SpeedDuplex\enum,  "2",       0, %Speed10Full%
+HKR, Ndi\params\*SpeedDuplex\enum,  "3",       0, %Speed100Half%
+HKR, Ndi\params\*SpeedDuplex\enum,  "4",       0, %Speed100Full%
+HKR, Ndi\params\*SpeedDuplex\enum,  "6",       0, %Speed1000Full%
+HKR, , *SpeedDuplex, 0, "0"
+
+HKR, Ndi\params\*FlowControl,       ParamDesc, 0, %FlowControl%
+HKR, Ndi\params\*FlowControl,       default,   0, "0"
+HKR, Ndi\params\*FlowControl,       type,      0, "enum"
+HKR, Ndi\params\*FlowControl\enum,  "0",       0, %Disabled%
+HKR, Ndi\params\*FlowControl\enum,  "1",       0, %TxEnabled%
+HKR, Ndi\params\*FlowControl\enum,  "2",       0, %RxEnabled%
+HKR, Ndi\params\*FlowControl\enum,  "3",       0, %RxTxEnabled%
+HKR, , *FlowControl, 0, "0"
+
+HKR, Ndi\params\NetworkAddress,     ParamDesc, 0, %NetworkAddress%
+HKR, Ndi\params\NetworkAddress,     type,      0, "edit"
+HKR, Ndi\params\NetworkAddress,     default,   0, ""
+HKR, Ndi\params\NetworkAddress,     LimitText, 0, "12"
+HKR, Ndi\params\NetworkAddress,     UpperCase, 0, "1"
+HKR, Ndi\params\NetworkAddress,     Optional,  0, "1"
+
+; Driver keywords for the hardware bring-up (see README.md).
+HKR, Ndi\params\PollingMode,        ParamDesc, 0, %PollingMode%
+HKR, Ndi\params\PollingMode,        default,   0, "2"
+HKR, Ndi\params\PollingMode,        type,      0, "enum"
+HKR, Ndi\params\PollingMode\enum,   "0",       0, %PollingMsi%
+HKR, Ndi\params\PollingMode\enum,   "1",       0, %PollingOn%
+HKR, Ndi\params\PollingMode\enum,   "2",       0, %PollingAuto%
+HKR, , PollingMode, 0, "2"
+
+HKR, Ndi\params\BarMap,             ParamDesc, 0, %BarMap%
+HKR, Ndi\params\BarMap,             default,   0, "1"
+HKR, Ndi\params\BarMap,             type,      0, "enum"
+HKR, Ndi\params\BarMap\enum,        "0",       0, %BarMapNoCache%
+HKR, Ndi\params\BarMap\enum,        "1",       0, %BarMapWriteCombine%
+HKR, , BarMap, 0, "1"
+
+HKR, Ndi\params\CoalesceProfile,    ParamDesc, 0, %CoalesceProfile%
+HKR, Ndi\params\CoalesceProfile,    default,   0, "0"
+HKR, Ndi\params\CoalesceProfile,    type,      0, "enum"
+HKR, Ndi\params\CoalesceProfile\enum, "0",     0, %CoalescePg%
+HKR, Ndi\params\CoalesceProfile\enum, "1",     0, %CoalesceMacos%
+HKR, , CoalesceProfile, 0, "0"
+
+[Interrupt.Reg]
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", "MSISupported",       0x00010001, 1
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", "MessageNumberLimit", 0x00010001, 1
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ProviderName           = "Aurora Silicon"
+ManufacturerName       = "Aurora Silicon"
+DiskName               = "Aurora Silicon BCM57762 Ethernet driver"
+Bcm57762.DeviceDesc    = "Broadcom BCM57762 Gigabit Ethernet (Apple Mac mini, Aurora)"
+ServiceDesc            = "Aurora Silicon BCM5776x NetAdapterCx miniport"
+SpeedDuplex            = "Speed & Duplex"
+AutoNegotiation        = "Auto Negotiation"
+Speed10Half            = "10 Mbps Half Duplex"
+Speed10Full            = "10 Mbps Full Duplex"
+Speed100Half           = "100 Mbps Half Duplex"
+Speed100Full           = "100 Mbps Full Duplex"
+Speed1000Full          = "1.0 Gbps Full Duplex"
+FlowControl            = "Flow Control"
+Disabled               = "Disabled"
+TxEnabled              = "Tx Enabled"
+RxEnabled              = "Rx Enabled"
+RxTxEnabled            = "Rx & Tx Enabled"
+NetworkAddress         = "Network Address"
+PollingMode            = "Interrupt Mode"
+PollingMsi             = "MSI only"
+PollingOn              = "Polling (1 ms)"
+PollingAuto            = "MSI, polling if it never arrives"
+BarMap                 = "Register Mapping"
+BarMapNoCache          = "Uncached (test)"
+BarMapWriteCombine     = "Write-combine (needs stage-2 nGnRE)"
+CoalesceProfile        = "Interrupt Moderation Profile"
+CoalescePg             = "Broadcom programmer's guide"
+CoalesceMacos          = "macOS values"

@@ -1,0 +1,151 @@
+; SPDX-License-Identifier: MIT
+;
+; AppleAopAudio -- ACX capture and render. J773g speaker gates default closed.
+; SpeakerAllowRenderJ773g and SpeakerAudibleJ773g are devnode values only.
+; Installation deliberately does not write them.
+; The T8132* tuning values (T8132DacHalfDb, T8132EnableCin and, since 0013p,
+; T8132MicPreamp 0..2 = 0/+10/+20 dB, default 2, and T8132MicPga 0..24 =
+; -12..0 dB, default 24) are optional devnode DWORDs as well: absent means the
+; default, see T8132-AUDIO.md "Options".
+
+[Version]
+Signature = "$WINDOWS NT$"
+Class = MEDIA
+ClassGuid = {4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider = %ProviderName%
+; Both builds stamp the date and 0.2.14.1 (B: 0.2.13.18 + merge 299dd622 + FRZ release; .1 = built with speaker phase 2). Bump the release for the next package.
+DriverVer = 12/24/2026,0.2.14.1
+CatalogFile = AppleAopAudio.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+AppleAopAudio.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Models,NTarm64.10.0...26100
+
+[Models.NTarm64.10.0...26100]
+%AppleAopAudio.DeviceDesc% = AppleAopAudio_Install, ACPI\NTAS0081
+%AppleAopAudio.J813.DeviceDesc% = AppleAopAudio_J813_Install, ACPI\AURA8157
+
+[AppleAopAudio_Install.NT]
+Include = ks.inf,wdmaudio.inf
+Needs = KS.Registration,WDMAUDIO.Registration
+CopyFiles = DriverCopyFiles
+
+[DriverCopyFiles]
+AppleAopAudio.sys
+
+[AppleAopAudio_Install.NT.HW]
+AddReg = AppleAopAudio_Hardware_AddReg
+
+[AppleAopAudio_Hardware_AddReg]
+; KSPROPERTY_PIN_NAME for the J773g bridge pin, independent of the shell language.
+HKR,MediaCategories\{8A132004-4B12-4F0A-9122-010203040544},Name,,%J773g.Speaker%
+
+[AppleAopAudio_Install.NT.Services]
+AddService = AppleAopAudio, %SPSVCINST_ASSOCSERVICE%, AppleAopAudio_Service
+
+[AppleAopAudio_Service]
+DisplayName = %AppleAopAudio.ServiceDesc%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\AppleAopAudio.sys
+AddReg = AppleAopAudio_Service_AddReg
+
+[AppleAopAudio_Service_AddReg]
+; T8152 / J804 speaker audibility gate (1 = protected audible playback with I/V sense & BOP supervision).
+; Operating DVC stays permanently hard-clamped >= 40 (-20.0 dB) with 800 Hz tweeter HPF and thermal supervisor.
+HKR, Parameters, SpeakerAudible, %REG_DWORD%, 1
+
+; BootPolicy selects how the driver treats the AOP coprocessor's state:
+;   0 AUTO          read CPU_CONTROL and decide (default)
+;   1 FORCE_ATTACH  never write CPU_CONTROL or the bootargs
+;   2 FORCE_COLD    always patch the bootargs and set CPU_RUN
+;   3 PROBE_ONLY    take the five measurements, write nothing, stop
+;
+; PROBE_ONLY (3) IS SHIPPED, AND CHANGING IT IS A DELIBERATE ACT.
+;
+; This driver has never executed on hardware.  Its first boot is therefore the
+; one boot most likely to end in a data abort, and a machine that will not boot
+; costs several recovery boots to get back.  PROBE_ONLY takes the five
+; measurements and writes NOTHING -- no CPU_CONTROL, no bootargs, no mailbox
+; traffic -- so the first boot can only prove that the devnode enumerates, the
+; four windows map and aop_dart is in bypass.  Those are exactly the facts that
+; must hold before a write is worth attempting, and none of them requires one.
+;
+; This is not defensive by default.  It is defensive for the FIRST boot only:
+; once a probe-only boot has come back clean, raise this to 0 (AUTO) and
+; reinstall for the cold bring-up.  m1n1 measured CPU_CONTROL = 0x00000000 on
+; 2026-08-05, so the core is NOT running and AUTO will take the COLD path --
+; i.e. it will patch the bootargs and set CPU_RUN.  Expect that, and expect the
+; persisted Stage to reach BRINGUP (4) before it does.
+;
+; Asahi's aop.rs start_cpu() is an unconditional read-modify-write that never
+; tests the bit (aop.rs:804-806), so a stopped core is the case it handles --
+; whatever breaks AOP probe on J414 under Linux, it is not "nobody started the
+; core".  Do not assume this driver inherits that bug, and do not assume it
+; escapes it either; the probe boot is what tells us which.
+[AppleAopAudio_Install.NT.AddReg]
+HKR,, BootPolicy, %REG_DWORD%, 3
+
+[AppleAopAudio_Install.NT.Wdf]
+KmdfService = AppleAopAudio, AppleAopAudio_Wdf
+
+; ---------------------------------------------------------------------------
+; J813 (13-inch MacBook Air, M5, T8142): ACPI\AURA8157 from Mu J813BoardPkg
+; AUDIO.asl (NTASI_J813_AUDIO), which needs an Aura built with WINDOWS_AUDIO=1.
+; Internal microphones, the 3.5 mm jack, and the four SN012776 speaker amps
+; gated by the speakerguardd v2 Windows kernel interlock (IOCTL 0x810..0x816).
+;
+; SPEAKERS STAY MUTED BY DEFAULT: SpeakerAudible defaults to 0 (NOCLOBBER so an
+; explicit opt-in survives reinstalls) and SpeakerguardRequired is 1. Hardware
+; output requires BOTH SpeakerAudible = 1 AND an active audible speakerguardd
+; v2 lease with a verified protection profile + live sgv2_apo.dll processing.
+; The same Mu table makes ACPI\AURA8156 (AppleAopSensors) resource-less, so
+; sensors are brokered over this driver and the AOP has one owner.
+; ---------------------------------------------------------------------------
+[AppleAopAudio_J813_Install.NT]
+Include = ks.inf,wdmaudio.inf
+Needs = KS.Registration,WDMAUDIO.Registration
+CopyFiles = DriverCopyFiles
+
+[AppleAopAudio_J813_Install.NT.Services]
+AddService = AppleAopAudio, %SPSVCINST_ASSOCSERVICE%, AppleAopAudio_J813_Service
+
+[AppleAopAudio_J813_Service]
+DisplayName = %AppleAopAudio.ServiceDesc%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %13%\AppleAopAudio.sys
+AddReg = AppleAopAudio_J813_Service_AddReg
+
+[AppleAopAudio_J813_Service_AddReg]
+HKR, Parameters, SpeakerAudible, %REG_DWORD_NOCLOBBER%, 0
+HKR, Parameters, SpeakerguardRequired, %REG_DWORD%, 1
+
+[AppleAopAudio_J813_Install.NT.Wdf]
+KmdfService = AppleAopAudio, AppleAopAudio_Wdf
+
+[AppleAopAudio_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+J773g.Speaker = "Altavoz interno"
+SPSVCINST_ASSOCSERVICE = 0x00000002
+REG_DWORD = 0x00010001
+REG_DWORD_NOCLOBBER = 0x00010003
+ProviderName = "Aurora Silicon"
+ManufacturerName = "Aurora Silicon"
+DiskName = "Aurora Silicon Apple AOP audio driver"
+AppleAopAudio.DeviceDesc = "Apple AOP Audio"
+AppleAopAudio.J813.DeviceDesc = "Apple Audio (AOP: microphones, headphone jack, speakers)"
+AppleAopAudio.ServiceDesc = "Apple AOP microphone array capture driver"

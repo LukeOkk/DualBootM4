@@ -1,0 +1,4 @@
+DBM/firmware/
+DBM/drivers/8-gpu/
+__pycache__/
+gpu.zip

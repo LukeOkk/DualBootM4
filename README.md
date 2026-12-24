@@ -18,6 +18,12 @@ Sin datos privados: los identificadores de discos, la IP local y el número de s
 marcadores (`<UUID-ESP-CORSAIR>`, `<UUID-J773GESP>`, `<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
 Para usar los perfiles y guiones hay que volver a poner los valores reales del equipo.
 
+## Instalador de drivers de Windows (beta, 24-dic-2026)
+
+`instalador-windows/` pone los 8 drivers en un Windows de este proyecto ya instalado en el disco externo, desde macOS y en
+unos 2 minutos: `bash instalar.command`. Guía, requisitos y límites en [`instalador-windows/LEEME.md`](instalador-windows/LEEME.md).
+Está probado en máquina virtual; falta comprobar el arranque en el Mac real después de usarlo. No instala Windows.
+
 ## Estado (21-dic-2026)
 
 | Objetivo | Estado |
