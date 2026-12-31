@@ -25,7 +25,7 @@ rem   TARGET_LABEL=<label>                   required to format a labelled FAT/e
 rem   MIN_TARGET_GB=64
 rem   OOBE=unattended|manual
 rem   OOBE_USER=<name>                       unattended: local administrator, empty password
-rem   TIME_ZONE=<Windows time zone id>       unattended: e.g. Montevideo Standard Time
+rem   TIME_ZONE=<Windows time zone id>       unattended: e.g. UTC
 rem   COMPUTER_NAME=<name>                   optional, default J773G-WIN
 rem   AICHAL=auto|force|skip                 AIC3 HAL extension in the installed image
 rem                                          (auto: only if this WinPE boot loaded it)

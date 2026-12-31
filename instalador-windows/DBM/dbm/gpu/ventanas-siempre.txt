@@ -1,0 +1,1 @@
+el escritorio abre las ventanas de la GPU en cada arranque; se quita con ventanas.ps1 -Quita

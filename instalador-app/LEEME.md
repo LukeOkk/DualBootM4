@@ -3,9 +3,9 @@
 App de macOS que instala Windows 11 ARM64 en un SSD externo para arrancarlo de forma nativa en un Mac mini M4. Eliges la
 ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, pone los drivers y añade el arranque.
 
-> **Beta para quien sabe recuperar su Mac.** El recorrido entero está probado sobre discos de imagen; en un disco real solo
-> se ha usado «Probar sin instalar», y **ningún Mac ha arrancado todavía un Windows instalado con esta app**. Lee «Qué
-> está probado» antes de usarla y ten copia de tus archivos.
+> **Beta para quien sabe recuperar su Mac.** Se ha confirmado un arranque nativo de esta versión en un Mac mini M4.
+> La instalación completa desde cero se ha verificado sobre imágenes de disco. Falta reproducirla en un SSD físico.
+> Lee «Qué está probado» y guarda una copia de tus archivos antes de instalar.
 
 ## Qué necesitas
 
@@ -24,9 +24,10 @@ ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, 
    Privacidad y seguridad, y pulsa «Abrir igualmente».
 3. Dale **Acceso total al disco**: la app te lleva a Ajustes del Sistema, actívala en la lista y vuelve a abrirla. Sin ese
    permiso macOS no deja leer ni escribir los discos, ni siquiera con tu contraseña. Al terminar puedes quitárselo.
-4. Elige la ISO, el disco y tu usuario de Windows.
-5. Pulsa **Probar sin instalar**. Prepara Windows y repasa tus discos con permiso de administrador, sin escribir en ninguno.
-   Si algo no encaja en tu Mac, sale aquí y no a mitad de camino.
+4. Elige la ISO, selecciona el SSD y escribe tu usuario de Windows. Si el SSD ya contiene Windows y quieres
+   conservarlo, evita la opción **Instalar**. Esa opción borra el SSD entero.
+5. Pulsa **Probar sin instalar**. Prepara archivos temporales en macOS, comprueba el acceso a los discos e inicia la
+   máquina virtual sin modificar las particiones. El arranque nativo queda pendiente de comprobar.
 6. Pulsa **Instalar…**, confirma el borrado y escribe la contraseña de tu Mac. La app la usa para los discos y, al final,
    para cambiar el disco de arranque; solo la tiene en memoria mientras trabaja.
 7. Son unos 15 minutos más la descarga de 3 GB. No desconectes el SSD.
@@ -37,10 +38,39 @@ ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, 
 
 Si un paso falla, **Reintentar** sigue desde ahí sin repetir lo que ya está hecho.
 
-El permiso de disco vale solo para la versión a la que se lo diste. Si instalas otra, actívala de nuevo; si ya sale activada,
-apágala y enciéndela.
+Si aparece `Operation not permitted` con `/dev/rdisk…`, cierra la app. En Ajustes del Sistema → Privacidad y seguridad →
+Acceso total al disco, activa la copia actual de DualBootM4. Si ya figura activada, desactívala y vuelve a activarla.
+Abre la app y pulsa **Probar sin instalar**. El número de disco puede cambiar al reconectar el SSD.
+Si ya autorizaste este arranque de AuraJ773G y Windows funcionaba, ese error por sí solo no requiere repetir `ENROLAR`.
 
 Para volver a macOS: mantén pulsado el botón de encendido y elige **Macintosh HD**.
+
+## Los drivers
+
+La app deja firmados y listos los nueve drivers y el servicio HDMI-CEC; Windows activa cada uno cuando el arranque publica su
+dispositivo.
+
+| Driver | Versión | En un Mac mini M4 real |
+|---|---|---|
+| Red por cable | 0.1.1.0 | En uso |
+| Memoria del Wi-Fi y el Bluetooth (DART) | 0.8.2.0 | En uso |
+| Wi-Fi | 0.151.2.0 | **Sin estrenar**; la anterior, 0.151.0.0, en uso |
+| Bluetooth | 0.35.2.0 | En uso, experimental |
+| Auriculares, micrófono y altavoz interno | 0.2.14.102 | **Sin estrenar**; la anterior, 0.2.14.101, en uso |
+| Controlador HDMI | 0.1.57.0 | En uso |
+| Pantalla indirecta | 0.1.53.0 | En uso |
+| Gráfica, con Direct3D 11 y 12 | 0.2.2.41 | En uso, experimental |
+| Sonido por HDMI | 0.1.3.2 | En uso, con un UEFI que todavía no está publicado |
+
+- **La pantalla HDMI nativa y la gráfica no se encienden al instalar.** La primera vez Windows pregunta antes de probar la
+  pantalla y, si nadie contesta, vuelve sola a la imagen del arranque en menos de tres minutos. La gráfica se enciende desde
+  el reinicio siguiente, cuando lleva cinco minutos con corriente.
+- **Ctrl+Alt+F9** vuelve a la imagen del arranque si te quedas sin ver nada.
+- **El altavoz interno queda activado**, con el límite de volumen del driver. Solo se ha probado en un Mac.
+- La gráfica la usan los programas de una lista (los juegos de Steam, Chrome y algunos más), que se puede ampliar.
+
+Cómo se usa cada cosa, el refresco dinámico, los fallos conocidos y cómo quitarlo están en
+[`motor/drivers/DBM/LEEME.md`](motor/drivers/DBM/LEEME.md); en Windows, en `C:\ProgramData\DualBootM4\instalar\LEEME.md`.
 
 ## Qué cambia en tu Mac
 
@@ -62,6 +92,18 @@ La app deja Windows en el SSD y el arranque en el Mac. Lo que enciende el túnel
    `DBM_PCIE_DART=identity-u4`. Hay un ejemplo en `scripts/usb4/windows-siempre.base.env.ejemplo`.
 4. `scripts/usb4/usb4_m6.sh PERFIL.json` arranca una vez; `scripts/usb4/windows-siempre.sh` lo repite solo.
 
+Ese es el perfil básico: escritorio con la imagen del arranque y red por cable. Lo demás pide otro perfil del portátil:
+
+- **Wi-Fi y Bluetooth:** el UEFI `m7w` y lo que dice `windows-siempre.env.ejemplo`.
+- **Pantalla HDMI nativa y gráfica:** el UEFI `hdmi-adopt`, el cargador `aura-hdmi-adopt.bin` y lo que dice
+  `windows-siempre.env.hdmi-con-reserva-gpu.ejemplo`. Además, el portátil tiene que decir a Windows que la gráfica tiene
+  corriente: `scripts/usb4/estado/estado.py`, con su servicio de systemd. Usa el puerto 8770, el mismo que
+  `dualbootm4-windows-compartido.service`: no pongas los dos.
+- **Sonido por HDMI:** un UEFI que anuncie el dispositivo `NTAS0013`. Ninguno de los publicados lo hace todavía.
+
+> **La parte del portátil publicada es la del 21 de diciembre.** Los drivers de esta versión se han usado con una más nueva
+> que aún no está publicada. Con la publicada **no se ha comprobado** que enciendan la pantalla nativa ni la gráfica.
+
 ## Quitarlo
 
 En Terminal:
@@ -78,19 +120,23 @@ volúmenes. El SSD externo no lo toca.
 
 | Parte | Estado |
 |---|---|
-| Instalación completa sobre discos de imagen: Windows, 8 drivers, arranque y perfil | Probada; Windows arranca y se apaga bien en una máquina virtual |
+| Instalación completa sobre discos de imagen: Windows, los nueve drivers, tareas, arranque y perfil | Probada con esta versión; Windows arranca y se apaga bien en una máquina virtual |
 | Los guiones que reparten los discos, instalan Windows y crean el arranque | Usados el 24-dic-2026 en un Mac y un SSD reales, lanzados a mano; la app lleva una versión adaptada para valer con cualquier SSD |
-| Los drivers y el arranque de aura en un Mac mini M4 | Probados con compilaciones anteriores de este mismo código |
+| Los drivers en un Mac mini M4 | En uso el 31-dic-2026 en un Windows puesto a mano, con la parte del portátil más nueva; falta validar por separado el Wi-Fi 0.151.2.0 y el sonido 0.2.14.102 |
+| La primera vez de la pantalla nativa y las tareas, en un Windows recién instalado | Las tareas se crean bien en la máquina virtual; en un Mac real, **sin probar** |
 | «Probar sin instalar» en un Mac mini M4 con un SSD real | Probada el 24-dic-2026 con la beta 3 |
-| Instalar en un SSD real con la app | **Sin probar**: empieza por «Probar sin instalar» |
-| Arrancar en un Mac real con los archivos exactos de esta app | **Sin probar** |
+| Instalación completa desde cero con la app en un SSD físico | Pendiente de reproducir. Empieza por «Probar sin instalar» |
+| Arranque nativo con la beta 4 | Confirmado en un Mac mini M4 |
 | Otro Mac, otro SSD u otra ISO | **Sin probar** |
 
 ## Límites que conviene saber
 
-- **La fecha cuenta:** una pieza que Windows necesita para arrancar en el M4 (la extensión HAL) está firmada con un
-  certificado de prueba que caduca el **6 de enero de 2027**. Instalar después de ese día puede fallar.
-- Sin aceleración 3D para Direct3D 11 y 12.
+- El certificado de prueba de la extensión HAL del M4 caduca el **6 de enero de 2027 a las 22:25 UTC**.
+  Con el reloj de la máquina virtual en el 8 de enero se completó la instalación y Windows llegó al escritorio.
+  QEMU no cargó esa extensión. El arranque nativo en el M4 después del vencimiento sigue sin comprobarse.
+- La aceleración 3D es experimental: Direct3D 11 y 12, sin Vulkan, OpenGL ni Direct3D 9, y sin programas de 32 bits. Final
+  Fantasy XVI dibuja objetos en negro y DaVinci Resolve no abre.
+- El monitor tiene que estar en 4K al arrancar para la pantalla nativa, y la gráfica solo se ha probado en 4K a 120 y 144 Hz.
 - Ese Windows queda en modo de firma de prueba y con **Windows Update bloqueado**, porque una actualización puede dejarlo
   sin arrancar. Eso también lo deja sin parches de seguridad: tenlo en cuenta si lo conectas a Internet.
 - La cuenta de Windows se crea **sin contraseña**. Ponle una desde Windows.
@@ -99,11 +145,14 @@ volúmenes. El SSD externo no lo toca.
 ## Qué descarga y de dónde
 
 De Apple, los archivos del volumen de arranque (3 GB). De Microsoft, tres certificados de prueba. De este repositorio, el
-driver de GPU. El firmware de Wi-Fi y Bluetooth sale de tu propio Mac y no se envía a ningún sitio. El paquete no lleva
+driver de GPU (37 MB), salvo si la app ya incluye el ZIP. De python.org, Python para Windows (11 MB), que usa el refresco dinámico. Cada descarga se comprueba
+con su suma. El firmware de Wi-Fi y Bluetooth sale de tu propio Mac y no se envía a ningún sitio. El paquete no lleva
 archivos de Windows ni de Apple.
 
 ## Compilarla y licencias
 
-El código está en `instalador-app/` del repositorio. `bash construir.sh` la compila y `swift test` prueba el recorrido con
-un motor simulado que no toca discos; las dos cosas piden Xcode. Las licencias están en `licencias/LEEME.md` y el origen exacto
+El código está en `instalador-app/` del repositorio. Con Xcode, `bash construir.sh` compila la app y `swift test` prueba el
+recorrido con un motor simulado. Para incluir el ZIP de la GPU al compilar, indica su ruta en `DBM_GPU_ZIP`.
+`python3 -IB Tests/prueba_discos.py` comprueba la detección y los permisos con discos simulados.
+Las licencias están en `licencias/LEEME.md` y el origen exacto
 de los binarios del cargador, en `fuentes/ORIGEN.md`. Proyecto independiente, sin relación con Apple ni con Microsoft.

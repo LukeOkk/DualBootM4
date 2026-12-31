@@ -1,0 +1,64 @@
+; SPDX-License-Identifier: MIT
+;
+; Sound over HDMI on the Mac mini M4 (J773g). The device is the SIO coprocessor, which Mu publishes
+; as ACPI\NTAS0013; the monitor's side goes through AppleDisplayExt (0.1.41.0 or later).
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = AppleHdmiAudio.cat
+DriverVer   = 12/26/2026,0.1.3.2
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+AppleHdmiAudio.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Models,NTARM64.10.0...26100
+
+[Models.NTARM64.10.0...26100]
+%DeviceDesc% = AppleHdmiAudio_Device, ACPI\NTAS0013
+
+[AppleHdmiAudio_Device.NT]
+Include   = ks.inf,wdmaudio.inf
+Needs     = KS.Registration,WDMAUDIO.Registration
+CopyFiles = DriverFiles
+
+[DriverFiles]
+AppleHdmiAudio.sys
+
+[AppleHdmiAudio_Device.NT.Services]
+AddService = AppleHdmiAudio,%SPSVCINST_ASSOCSERVICE%,AppleHdmiAudio_Service
+
+[AppleHdmiAudio_Service]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\AppleHdmiAudio.sys
+AddReg        = AppleHdmiAudio_Parameters
+
+[AppleHdmiAudio_Parameters]
+; 0 off, 1 the next start only, 2 on, 3 off by the driver itself (AppleHdmiAudio.h). An update
+; keeps what is there.
+HKR,Parameters,Mode,0x00010003,0
+
+[AppleHdmiAudio_Device.NT.Wdf]
+KmdfService = AppleHdmiAudio,AppleHdmiAudio_Wdf
+
+[AppleHdmiAudio_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ProviderName = "Aurora Silicon"
+DiskName     = "Apple HDMI Audio Driver Disk"
+DeviceDesc   = "Apple HDMI Audio"
+ServiceDesc  = "Apple HDMI Audio Service"

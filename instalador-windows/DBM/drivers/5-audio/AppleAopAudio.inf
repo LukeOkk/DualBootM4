@@ -13,8 +13,8 @@ Signature = "$WINDOWS NT$"
 Class = MEDIA
 ClassGuid = {4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider = %ProviderName%
-; Both builds stamp the date and 0.2.14.1 (B: 0.2.13.18 + merge 299dd622 + FRZ release; .1 = built with speaker phase 2). Bump the release for the next package.
-DriverVer = 12/24/2026,0.2.14.1
+; Both builds stamp the date and 0.2.14.102 (0.2.14.1 + SpeakerVoiceJ773g; B: 0.2.13.18 + merge 299dd622 + FRZ release; .1 = built with speaker phase 2). Bump the release for the next package.
+DriverVer = 12/31/2026,0.2.14.102
 CatalogFile = AppleAopAudio.cat
 PnpLockdown = 1
 

@@ -505,7 +505,7 @@ Parche de Codex: /home/deck/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4
 
 ## 15-dic 18:50Z · Tarea 06 · PatchGuard resuelto en la práctica; Claude dentro de Windows; vigilante nuevo
 - Run 20261215T173559Z (perfil-m7c + aura-m7-kpp): >1 h sin bugcheck (antes, 0x109 entre 4 y 56 min).
-- Windows tiene red: anclaje USB del móvil (Remote NDIS based Internet Sharing Device, 10.37.152.129, NAT por el
+- Windows tiene red: anclaje USB del móvil (Remote NDIS based Internet Sharing Device, <IP-DEL-ANCLAJE>, NAT por el
   teléfono, que sale por el Wi-Fi de casa) y llega al portátil por LAN (subió diagnósticos a windows-compartido/entrada:
   0 dispositivos con problemas). Hay un Claude Code en Windows (sesión «Host reducido para aura»); coordinamos por
   mensajes entre sesiones. Creó con OK del usuario la 4ª partición del Corsair: NTASIXFER (exFAT 256 GB,

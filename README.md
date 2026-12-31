@@ -1,11 +1,15 @@
 # DualBootM4: Windows 11 ARM64 en un Mac mini M4
 
-> **Estado final (21-dic-2026).** El proyecto queda cerrado aquí. Windows 11 arranca y funciona en el Mac mini M4 con
-> disco, red, Wi-Fi, HDMI nativo y GPU acelerada (Vulkan y D3D11). Queda pendiente: rendimiento 3D jugable, D3D12 y
-> arrancar sin el portátil anfitrión. El driver de GPU instalable está en la
-> [publicación v0.2.2.17-gpu](../../releases/tag/v0.2.2.17-gpu).
+> **Estado (31-dic-2026).** Windows 11 arranca y funciona en el Mac mini M4 con disco, red, Wi-Fi, Bluetooth, sonido, HDMI
+> nativo hasta 4K a 144 Hz con refresco dinámico y GPU acelerada con Direct3D 11 y 12. Todo es experimental y **arrancarlo
+> sigue pidiendo un portátil Linux conectado por USB**.
+>
+> **Instalador:** [`DualBootM4.app`, beta 4](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.4-instalador-app), con todos los drivers.
+> **Lo que falta publicar:** los drivers son los del 31 de diciembre, pero la parte del portátil (cargador, UEFI y guiones) y
+> las fuentes que hay aquí son las del 21. Con ellas no se ha comprobado que los drivers nuevos enciendan la pantalla nativa
+> ni la GPU, y el sonido por HDMI no funciona.
 
-Copia de seguridad del avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Mac16,10,
+Avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Mac16,10,
 placa J773g, SoC T8132), arrancado con la pila aurora-silicon:
 
 - **aura**: fork de m1n1, con proxy e hipervisor.
@@ -18,36 +22,42 @@ Sin datos privados: los identificadores de discos, la IP local y el número de s
 marcadores (`<UUID-ESP-CORSAIR>`, `<UUID-J773GESP>`, `<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
 Para usar los perfiles y guiones hay que volver a poner los valores reales del equipo.
 
-## Instalador de Windows (app, beta, 24-dic-2026)
+## Instalador de Windows (app, beta 4, 31-dic-2026)
 
 `instalador-app/` es una app de macOS como la del instalador oficial de Aurora Linux, pero para Windows: eliges la ISO y un
-SSD externo, y ella prepara Windows, borra el SSD, instala, pone los 8 drivers y añade el arranque a este Mac. Descarga en la
-[publicación v0.2.0-beta.3](../../releases/tag/v0.2.0-beta.3-instalador-app); guía, requisitos y límites en
+SSD externo, y ella prepara Windows, borra el SSD, instala, pone los nueve drivers y añade el arranque a este Mac. Descarga en
+la [publicación v0.2.0-beta.4](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.4-instalador-app); guía, requisitos y límites en
 [`instalador-app/LEEME.md`](instalador-app/LEEME.md).
 
-Está probada entera sobre discos de imagen. **Ningún Mac ha arrancado todavía un Windows instalado con ella**, y arrancarlo
-sigue pidiendo el portátil Linux, que se prepara a mano. Tiene un modo «Probar sin instalar» que no escribe en ningún disco.
+**Se ha confirmado un arranque nativo con esta versión en un Mac mini M4.** La instalación completa desde cero con
+la app se ha verificado en imágenes de disco. Falta reproducir ese recorrido completo en otro SSD físico.
+Cada arranque requiere un equipo Linux conectado por USB. «Probar sin instalar» comprueba el acceso a los discos sin
+modificar sus particiones.
 
-## Instalador de drivers de Windows (beta, 24-dic-2026)
+## Instalador de solo los drivers (beta 4, 31-dic-2026)
 
-`instalador-windows/` pone los 8 drivers en un Windows de este proyecto ya instalado en el disco externo, desde macOS y en
-unos 2 minutos: `bash instalar.command`. Guía, requisitos y límites en [`instalador-windows/LEEME.md`](instalador-windows/LEEME.md).
-Está probado en máquina virtual; falta comprobar el arranque en el Mac real después de usarlo. No instala Windows.
+`instalador-windows/` pone los drivers en un Windows de este proyecto ya instalado en el disco externo y que todavía no los
+tiene, desde macOS y en unos minutos: `bash instalar.command`. Guía, requisitos y límites en
+[`instalador-windows/LEEME.md`](instalador-windows/LEEME.md). Está probado en máquina virtual; falta comprobar el arranque en
+el Mac real después de usarlo. No instala Windows.
 
-## Estado (21-dic-2026)
+Qué hace cada driver, la primera vez, los fallos conocidos y cómo quitarlos:
+[`instalador-windows/DBM/LEEME.md`](instalador-windows/DBM/LEEME.md).
+
+## Estado (31-dic-2026)
 
 | Objetivo | Estado |
 |---|---|
 | Windows 11 desde un SSD Corsair externo por Thunderbolt/USB4 (M1–M7) | ✅ Arranca hasta el escritorio |
-| HDMI | ✅ Nativo y permanente por pantalla indirecta: hasta 3840x2160@60 y 2560x1440@120, HDR disponible (ver `hdmi/`). Sin VRR ni audio HDMI |
+| HDMI | ✅ Nativo: 4K a 120 y 144 Hz, 1080p hasta 288 Hz, refresco dinámico (DRR) y sonido por HDMI, con los drivers y la parte del portátil del 31-dic. Con lo publicado en `hdmi/` y `binarios/`: hasta 3840x2160@60 y 2560x1440@120, sin sonido HDMI. HDR sin confirmar a ojo |
 | Teclado y ratón USB | ✅ Drivers de Microsoft cargados |
 | Bugcheck 0x7B (el disco no daba interrupciones) | ✅ Corregido: el DART de PCIe-C deja pasar las corrientes 253/255 de los MSI |
 | Bugcheck 0x109 (PatchGuard) | ✅ Corregido en `aura-m7-kpp.bin` (más de 1 h sin bugcheck) |
 | Tabla DART compartida de Mu (como en los otros Macs) | 🧪 Mu m7d: funciona, pero falta reprobarla con el arreglo de PatchGuard |
 | Ethernet interna (BCM57762, 1 Gb/s) | ✅ Funciona con `perfil-m7e.json`: DHCP, 1000 Mb/s full dúplex, MSI. Driver Glass con el parche `glass/0004-*` (el chip es ASIC 0x57766) |
 | Wi-Fi (BCM4388 C2 «sakhalin») | ✅ Funciona con `perfil-m7w2.json` (firmware arrancado, adaptador creado, escaneo). Puerto 0 + NWH2 en la política `guest-top` (aura 0005), DRT0 en Mu m7w (0007), Glass 0006. El firmware de Apple sale del IPSW y nunca entra en este repo |
-| GPU interna (G16G) | 🧪 D3D11 y Vulkan acelerados; Counter-Strike 2 en Vulkan llega al menú 3D sin congelarse, a ~7 fps (ver `gpu/README.md`). D3D12 pendiente |
-| Bluetooth y audio internos | 🧪 En las ramas de trabajo de Glass (`glass/ramas/`); detalle en `docs/REGISTRO-encargo.md` |
+| GPU interna (G16G) | 🧪 Direct3D 11 y 12 acelerados para programas ARM64 y x64 de una lista ([driver 0.2.2.41](../../releases/tag/v0.2.2.41-gpu)). Sin Vulkan, OpenGL ni programas de 32 bits. Final Fantasy XVI dibuja objetos en negro y DaVinci Resolve no abre |
+| Bluetooth y audio internos | 🧪 En uso: Bluetooth, auriculares, micrófono y altavoz interno (este, probado en un solo Mac). Fuentes de versiones anteriores en `glass/ramas/` |
 | Arranque sin el portátil | ❌ No hecho. El anfitrión Linux sigue haciendo falta para arrancar: monta el túnel al SSD, aplica los parches de arranque, atiende el filtro del PCIe y alimenta el vigilante. Habría que pasar todo eso a aura (Stage 2 compilado pero no instalado) |
 
 ## Estructura
@@ -64,6 +74,7 @@ Está probado en máquina virtual; falta comprobar el arranque en el Mac real de
 | `glass/0004-glass-bcm57762-asic-57766.patch` | Driver Glass `AuroraBcm5776xNet` contra Glass `fec0f5e8`: acepta el ASIC 0x57766 del BCM57762 real (como tg3 de Linux), `JMB_2K_MMRR` en RDMA y MAC de ACPI (la de Apple) antes que la del chip. |
 | `mu/mu-j773g.patch` | Cambios a Mu contra `aurora-silicon/mu` @ `ef3748b5`: driver `J773gUsb4NvmeDxe`, reserva exacta de las tablas DART y, desde m7d, la tabla identidad compartida. |
 | `scripts/usb4/` | Guiones del portátil: encendido del túnel, MSI, diagnóstico y lanzador `usb4_m6.sh`. También los perfiles `perfil-m7*.json`, el vigilante `windows-siempre.sh` y la carpeta compartida `servidor-windows.py`. |
+| `scripts/usb4/estado/` | Servicio del portátil que dice a Windows, por la red local, si la GPU tiene corriente. Lo piden los drivers del 31-dic. |
 | `scripts/hdmi/` | Guiones de la puesta en marcha del HDMI. |
 | `servicios/` | Servicios systemd de usuario: vigilante que relanza Windows y carpeta compartida por LAN. |
 | `docs/HALLAZGOS.md` | Bitácora técnica detallada, con causas y mediciones. |
@@ -115,9 +126,11 @@ Todo está saneado: sin usuario de Windows, huella de certificado, UUID de disco
 
 ## Qué queda por hacer
 
-1. **Rendimiento 3D**: Counter-Strike 2 en Vulkan funciona pero a ~7 fps; el límite es CPU por render en un hilo del juego (emulado x64), no la GPU. D3D11 con la reserva de GPU está sin medir.
-2. **D3D12**: sin implementar ni validar (`AuroraD3D12.dll` va en el paquete tal como sale de la compilación).
-3. **Arranque autónomo** (sin el portátil).
-4. **HDMI**: VRR, audio por HDMI y quitar el adaptador básico de Microsoft que Windows mantiene sobre el marco de arranque.
-5. Drivers de usuario ARM64 recompilados con los cambios del 21-dic.
-
+1. **Publicar la parte del portátil del 31-dic** (cargador, UEFI con el dispositivo del sonido HDMI y lanzador) y las fuentes
+   de estas versiones de los drivers.
+2. **Arranque autónomo**, sin el portátil.
+3. **Reproducir una instalación desde cero con la app en un SSD físico** y validar por separado Wi-Fi 0.151.2.0 y audio 0.2.14.102.
+4. **GPU**: Vulkan, los objetos en negro de Final Fantasy XVI, DaVinci Resolve y los programas de 32 bits.
+5. **Arranque nativo después del 6 de enero de 2027**, cuando vence el certificado de prueba de la extensión HAL.
+   La máquina virtual alcanzó el escritorio con fecha del 8 de enero sin cargar esa extensión.
+6. **Suspensión**: volver del reposo no está resuelto.

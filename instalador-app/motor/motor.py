@@ -19,23 +19,26 @@ AQUI = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(AQUI), str(AQUI / "windows")]
 
-VERSION = "0.2.0-beta.3"
+VERSION = "0.2.0-beta.4"
 MODELO, BUILD = "Mac16,10", "26300.9457"
 ETIQUETA, ESP = "AuraJ773G", "J773GESP"
 BREW = pathlib.Path("/opt/homebrew/bin")
 FORMULAS = {"wimlib-imagex": "wimlib", "qemu-system-aarch64": "qemu", "qemu-img": "qemu", "mformat": "mtools", "mcopy": "mtools"}
 FASES = ("preparar", "descargar", "disco", "windows", "drivers", "arranque", "terminar")
 ENSAYO = ("preparar", "ensayo")
-CADUCA = datetime.datetime(2027, 1, 6, 22, 25, tzinfo=datetime.timezone.utc)      # el certificado de prueba de la extensión HAL
+CADUCA = datetime.datetime(2027, 1, 6, 22, 25, 27, tzinfo=datetime.timezone.utc)  # certificado de la extensión HAL
 PY = [sys.executable, "-I", "-B", "-u"]
 YO = str(AQUI / "motor.py")
 DISCOS, INTERNO = AQUI / "aura/j773g/j773g_disk.py", AQUI / "piezas/aura"
 DU = "/usr/sbin/diskutil"
-GPU = ("https://github.com/LukeOkk/DualBootM4/releases/download/v0.2.2.17-gpu/AppleAgxWddm-g16r-0.2.2.17-win-arm64.zip",
-       "3fd53d58c04e00e4b1533f7a90977cc305c42e852d727224ac5b79fff9253370")
+# Lo que se descarga ya hecho: de dónde, su suma, dónde va dentro del paquete, un archivo que dice que está entero y cómo se llama
+PIEZAS = (("https://github.com/LukeOkk/DualBootM4/releases/download/v0.2.2.41-gpu/AppleAgxWddm-g16r-0.2.2.41-win-arm64.zip",
+           "4cf1c6fdc9c5fa7217e1ecb8c67c2ce94261685e84164e85765b1b5195290494", "drivers/8-gpu", "AppleAgxWddm.sys", "Driver de GPU"),
+          ("https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-arm64.zip",
+           "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614", "dbm/python", "python.exe", "Python para Windows"))
 WDK = ("https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.arm64/10.0.26100.6584/"
        "microsoft.windows.wdk.arm64.10.0.26100.6584.nupkg", 45983131, "c/tools/certificates/")
-PESADO = ("iso", "windows.iso", "media", "esp", "certs", "tmp-winpe", "tmp-firmware", "paquete", "gpu.zip", "stub", "omarchy-restore-image")
+PESADO = ("iso", "windows.iso", "media", "esp", "certs", "tmp-winpe", "tmp-firmware", "paquete", "pieza.zip", "stub", "omarchy-restore-image")
 GB = 10 ** 9
 
 
@@ -67,14 +70,54 @@ def info(que):
 
 # ---------------------------------------------------------------------------------------------- lo que hay en este Mac
 
+def disco_macos():
+    raiz = info("/")
+    almacenes = raiz.get("APFSPhysicalStores") or []
+    if len(almacenes) != 1 or raiz.get("Internal") is not True:
+        return None
+    nombre = almacenes[0].get("APFSPhysicalStore") or almacenes[0].get("DeviceIdentifier") or ""
+    m = re.fullmatch(r"(disk\d+)s\d+", nombre)
+    return m.group(1) if m else None
+
+
 def arranque_actual():
     """Lo que ya hay en el disco interno: volumen de arranque, partición EFI y si es el arranque predeterminado."""
+    # Una imagen de ensayo puede tener las mismas etiquetas que el disco físico.
+    propio = disco_macos()
     todo = plist(DU, "list", "-plist").get("AllDisksAndPartitions", [])
-    vol = [v["DeviceIdentifier"] for d in todo for v in d.get("APFSVolumes", []) if v.get("VolumeName") == ETIQUETA]
-    esp = [p["DeviceIdentifier"] for d in todo for p in d.get("Partitions", []) if p.get("VolumeName") == ESP]
+    partes = [p for d in todo if d["DeviceIdentifier"] == propio for p in d.get("Partitions", [])]
+    ids = {p["DeviceIdentifier"] for p in partes}
+    vol = [v["DeviceIdentifier"] for d in todo
+           if any(s.get("DeviceIdentifier") in ids for s in d.get("APFSPhysicalStores", []))
+           for v in d.get("APFSVolumes", []) if v.get("VolumeName") == ETIQUETA]
+    esp = [p["DeviceIdentifier"] for p in partes if p.get("VolumeName") == ESP]
     boot = salida("/usr/sbin/bless", "--getBoot").decode(errors="replace").strip()
-    return {"volumen": vol[0] if vol else None, "esp": esp[0] if esp else None,
-            "predeterminado": bool(vol) and boot in {"/dev/" + v for v in vol}}
+    return {"volumen": vol[0] if len(vol) == 1 else None, "esp": esp[0] if len(esp) == 1 else None,
+            "predeterminado": len(vol) == 1 and boot == "/dev/" + vol[0],
+            "ambiguo": not partes or len(vol) > 1 or len(esp) > 1}
+
+
+def comprueba_lectura(bsd, que):
+    """Sonda de solo lectura antes de permitir cambios en los discos."""
+    if not re.fullmatch(r"disk\d+", bsd or ""):
+        raise Fallo("No pude identificar %s" % que, "Vuelve a buscar los discos antes de continuar.")
+    try:
+        fd = os.open("/dev/r" + bsd, os.O_RDONLY)
+        try:
+            bloque = os.pread(fd, 4096, 0)
+        finally:
+            os.close(fd)
+    except PermissionError as e:
+        raise Fallo("macOS no deja leer %s" % que,
+                    "Cierra DualBootM4. En Ajustes del Sistema → Privacidad y seguridad → Acceso total al disco, "
+                    "activa la copia actual de la app. Si ya estaba activada, desactívala y vuelve a activarla. "
+                    "Abre de nuevo la app y pulsa «Probar sin instalar».") from e
+    except OSError as e:
+        raise Fallo("Falló la lectura de %s" % que,
+                    "Error %s del sistema. Comprueba la conexión y vuelve a buscar los discos." % e.errno) from e
+    if len(bloque) != 4096:
+        raise Fallo("Lectura incompleta de %s" % que, "Comprueba la conexión antes de reintentar.")
+    return bloque[512:520] == b"EFI PART"
 
 
 def contenido(disco, todo):
@@ -358,15 +401,20 @@ def firmware(tmp, destino):
 
 
 def paso_descargar(plan):
-    """El driver de GPU, ya publicado aparte, y el arranque de Apple para el volumen nuevo."""
+    """El driver de GPU y Python para Windows, ya publicados aparte, y el arranque de Apple para el volumen nuevo."""
     t = pathlib.Path(plan["trabajo"])
     avisa = lambda f, x: evento("progreso", id="descargar", fraccion=round(min(f, 1), 3), texto=x)
-    zip_, gpu, solo_gpu = t / "gpu.zip", t / "paquete/DBM/drivers/8-gpu", plan.get("sin_arranque")
-    parte = 1 if solo_gpu else .04
-    if not (gpu / "AppleAgxWddm.sys").is_file():
+    zip_, sin_stub = t / "pieza.zip", plan.get("sin_arranque")
+    parte = (1 if sin_stub else .04) / len(PIEZAS)
+    for n, (url, sha, sitio, marca, nombre) in enumerate(PIEZAS):
+        destino = t / "paquete/DBM" / sitio
         suma, hecho = hashlib.sha256(), 0
-        with pide(GPU[0]) as x, open(zip_, "wb") as f:
-            total = int(x.headers.get("Content-Length") or 93e6)
+        # Una compilación local puede incluir el zip antes de que esté disponible en GitHub.
+        # Se aplica la misma comprobación de SHA-256 que a la descarga.
+        local = AQUI / "descargas" / url.rsplit("/", 1)[1]
+        origen = local.as_uri() if local.is_file() else url
+        with pide(origen) as x, open(zip_, "wb") as f:
+            total = int(x.headers.get("Content-Length") or 40e6) or 1
             while True:
                 b = x.read(1 << 20)
                 if not b:
@@ -374,18 +422,20 @@ def paso_descargar(plan):
                 f.write(b)
                 suma.update(b)
                 hecho += len(b)
-                avisa(parte * hecho / total, "Driver de GPU, %d de %d MB" % (hecho // 10 ** 6, total // 10 ** 6))
-        if suma.hexdigest() != GPU[1]:
-            raise Fallo("El driver de GPU llegó dañado", "Su suma no coincide con la publicada. Reintenta la descarga.")
-        nueva = t / "paquete/8-gpu"
+                avisa(parte * (n + hecho / total), "%s, %d de %d MB" % (nombre, hecho // 10 ** 6, total // 10 ** 6))
+        if suma.hexdigest() != sha:
+            raise Fallo("Una descarga llegó dañada", "%s: su suma no coincide con la publicada. Reintenta la descarga." % nombre)
+        nueva = t / "paquete/pieza"
         shutil.rmtree(nueva, ignore_errors=True)
         with zipfile.ZipFile(zip_) as z:
             z.extractall(nueva)
-        gpu.parent.mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(gpu, ignore_errors=True)
-        nueva.rename(gpu)
+        if not (nueva / marca).is_file():
+            raise Fallo("El paquete está incompleto", nombre)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(destino, ignore_errors=True)
+        nueva.rename(destino)
         zip_.unlink()
-    if not solo_gpu:
+    if not sin_stub:
         stub, total = t / "stub", 3.02e9
         cuenta = lambda: avisa(.04 + .94 * min(1, peso(stub) / total), "Arranque de Apple, %.1f de 3 GB" % min(3, peso(stub) / 1e9))
         stub.mkdir(exist_ok=True)
@@ -578,19 +628,17 @@ class Director:
         """Antes de cambiar nada: que macOS deje leer los dos discos en crudo y que la máquina virtual arranque."""
         if not self.prueba:
             import j773g_hostinstall as hi
-            propio = (info("/").get("APFSPhysicalStores") or [{}])[0]
-            propio = re.sub(r"s\d+$", "", str(propio.get("APFSPhysicalStore") or propio.get("DeviceIdentifier") or ""))
+            propio = disco_macos()
+            actual = arranque_actual()
+            if actual["ambiguo"] or bool(actual["volumen"]) != bool(actual["esp"]):
+                raise Fallo("No pude verificar el arranque interno",
+                            "Revisa el disco de macOS y las particiones AuraJ773G y J773GESP antes de instalar.")
             for bsd, que in ((hi.ioreg_disk(self.plan["serie"])["bsd"], "el disco externo"), (propio, "el disco interno")):
                 try:
-                    fd = os.open("/dev/r" + bsd, os.O_RDONLY)
-                    try:
-                        gpt = os.pread(fd, 4096, 0)[512:520] == b"EFI PART"
-                    finally:
-                        os.close(fd)
-                except OSError as e:
-                    self.registro("%s: %s" % (que, e))
-                    raise Fallo("macOS no deja leer %s" % que, "En Ajustes del Sistema, Privacidad y seguridad, Acceso total al disco, apaga y "
-                                "enciende DualBootM4, y vuelve a abrir la app. No se cambió nada.")
+                    gpt = comprueba_lectura(bsd, que)
+                except Fallo as e:
+                    self.registro("%s. %s" % (e.titulo, e.detalle))
+                    raise
                 self.registro("  ok  se puede leer %s%s" % (que, "" if gpt else " (sin tabla GPT)"))
         try:
             q = subprocess.run([str(BREW / "qemu-system-aarch64"), "-machine", "virt", "-accel", "hvf", "-cpu", "host", "-m", "256", "-display", "none",
@@ -728,6 +776,8 @@ class Director:
         hecho = json.loads((interno / "state.json").read_text()) if interno and (interno / "state.json").is_file() else None
         if hecho is None and not self.prueba:
             a = arranque_actual()
+            if a["ambiguo"]:
+                raise Fallo("No pude identificar el arranque del disco interno")
             if a["volumen"] and a["esp"]:
                 return "omitida"
             if a["volumen"] or a["esp"]:
@@ -831,11 +881,9 @@ class Director:
         v = arranque_actual()["volumen"]
         for d in plist(DU, "apfs", "list", "-plist").get("Containers", []):
             for x in d.get("Volumes", []):
-                if x.get("Name") == ETIQUETA and x.get("Roles") == ["System"]:
-                    v = x["APFSVolumeUUID"]
-        if not v:
-            raise Fallo("No encuentro el volumen %s" % ETIQUETA)
-        return v
+                if v and x.get("DeviceIdentifier") == v and x.get("Name") == ETIQUETA and x.get("Roles") == ["System"]:
+                    return x["APFSVolumeUUID"]
+        raise Fallo("No encuentro el volumen %s en el disco interno" % ETIQUETA)
 
     def pide_clave(self, error=None):
         """La contraseña llega por un FIFO: no toca el disco, ni el registro, ni los argumentos."""

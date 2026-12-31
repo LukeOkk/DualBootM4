@@ -38,12 +38,14 @@ struct RevisarView: View {
             }
 
             Aviso(icono: "exclamationmark.triangle.fill", titulo: "Se borra todo lo que hay en \(modelo.discoSeleccionado?.modelo ?? "el disco elegido")",
-                  detalle: "No se puede deshacer. Contenido actual: \(modelo.discoSeleccionado?.contenido ?? "desconocido").")
+                  detalle: modelo.discoSeleccionado?.contenido == "Windows"
+                      ? "Ya hay una partición de Windows. Instalar la borrará junto con tus archivos."
+                      : "No se puede deshacer. Contenido actual: \(modelo.discoSeleccionado?.contenido ?? "desconocido").")
             Aviso(icono: "power", titulo: "Cambia el arranque de este Mac",
                   detalle: (modelo.estado.arranque.instalado ? "" : "macOS cede 17 GB. ")
                       + "Al encender, el Mac esperará al portátil Linux. Para entrar en macOS: mantén pulsado el botón de encendido y elige Macintosh HD.",
                   color: Tema.acento)
-            Text("Son unos 15 minutos\(modelo.estado.arranque.instalado ? "" : ", más una descarga de 3 GB"). ¿No lo tienes claro? «Probar sin instalar» comprueba todo sin escribir en ningún disco.")
+            Text("Son unos 15 minutos\(modelo.estado.arranque.instalado ? "" : ", más una descarga de 3 GB"). «Probar sin instalar» comprueba el acceso a los discos sin modificar las particiones.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

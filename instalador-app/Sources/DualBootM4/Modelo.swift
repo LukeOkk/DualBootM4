@@ -263,9 +263,8 @@ final class Modelo: ObservableObject {
             estado = nuevo
             carga = .lista
             if usuarioWindows.isEmpty { usuarioWindows = Self.usuarioSaneado(nuevo.usuario.nombre) }
-            if discoSeleccionado?.apto != true {
-                serieSeleccionada = nuevo.discos.first(where: \.apto)?.serie ?? ""
-            }
+            // Un disco recién conectado nunca sustituye al que eligió la persona.
+            if discoSeleccionado?.apto != true { serieSeleccionada = "" }
             // Sin las herramientas no se pudo mirar por dentro.
             if let rutaISO, iso?.apta != true { validarISO(rutaISO) }
         case .sinPython:

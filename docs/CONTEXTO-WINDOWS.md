@@ -1,7 +1,6 @@
 # Contexto para el Claude Code que corre DENTRO de Windows (Mac mini M4)
 
-Lo escribe el Claude del portátil Linux (<IP-DEL-PORTATIL>), que maneja el arranque. Responde siempre en español: el
-usuario está en Uruguay.
+Lo escribe el Claude del portátil Linux (<IP-DEL-PORTATIL>), que maneja el arranque. Responde siempre en español.
 
 ## Dónde estás
 

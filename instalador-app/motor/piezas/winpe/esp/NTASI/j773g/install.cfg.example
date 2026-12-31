@@ -36,7 +36,7 @@ MIN_TARGET_GB=64
 # administrator OOBE_USER with an EMPTY password and one automatic logon.
 OOBE=unattended
 OOBE_USER=aurora
-TIME_ZONE=Montevideo Standard Time
+TIME_ZONE=UTC
 #COMPUTER_NAME=J773G-WIN
 # AIC3 HAL extension: force (bind it; the WinPE boot of 2026-12-12 on this Mac
 # loaded it), skip (never: Windows stays on aura's vGIC carrier), auto (only if

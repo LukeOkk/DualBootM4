@@ -13,7 +13,7 @@ trabaja sobre un archivo de imagen, sin privilegios.
 import argparse, os, pathlib, pwd, re, shutil, subprocess, sys, time, uuid
 
 AQUI = pathlib.Path(__file__).resolve().parent
-PASOS = ("ethernet", "dart", "wifi", "bluetooth", "audio", "hdmi", "pantalla-idd", "gpu")
+PASOS = ("ethernet", "dart", "wifi", "bluetooth", "audio", "hdmi", "pantalla-idd", "gpu", "sonido-hdmi", "cec", "arranque")
 
 
 def crlf(origen, destino):

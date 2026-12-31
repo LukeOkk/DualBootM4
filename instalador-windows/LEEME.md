@@ -1,51 +1,57 @@
 # Instalador de drivers de Windows para el Mac mini M4 (beta)
 
 Pone los drivers de este proyecto en un **Windows 11 ARM64 que ya está instalado en un disco externo**, sin salir de
-macOS y sin arrancar Windows en el Mac. Tarda unos 2 minutos.
+macOS y sin arrancar Windows en el Mac. Tarda unos minutos.
 
-> **Beta.** Probado en un Mac mini M4: los 8 drivers quedan firmados y en el almacén de Windows, y ese Windows vuelve a
-> arrancar y se apaga bien **en una máquina virtual**. Todavía **no** se ha arrancado en el Mac real después de usar este
-> instalador. Los 7 drivers que trae se recompilaron el 24-dic-2026 desde el código de este repositorio: ese código sí se
-> había probado en el Mac, pero estos archivos exactos aún no. El de GPU es el mismo que ya estaba publicado.
+> **Beta.** Los nueve drivers y el servicio HDMI-CEC quedan firmados y listos, y ese Windows vuelve a arrancar y se apaga
+> bien **en una máquina virtual**. Todavía **no** se ha arrancado en el Mac real después de usar este instalador. Los
+> drivers sí se usan en un Mac mini M4, menos el Wi-Fi y el sonido, que son versiones nuevas sin estrenar.
 
 ## Qué hace falta
 
 - Mac mini M4 (Mac16,10, placa J773g). Con otro modelo, el instalador se para.
-- Un SSD NVMe externo por Thunderbolt/USB4 con el Windows 11 ARM64 de este proyecto ya instalado
-  (`targets/j773g/windows/` del árbol Glass; parches en `glass/ramas/`). **Este paquete no instala Windows.**
+- Un SSD NVMe externo por Thunderbolt/USB4 con el Windows 11 ARM64 de este proyecto ya instalado, por ejemplo con
+  `DualBootM4.app`. **Este paquete no instala Windows.**
+- **Que ese Windows no tenga ya otra versión de estos drivers funcionando.** Es para ponerlos por primera vez: si la pantalla
+  indirecta ya funciona con otra versión, ese paso da error y no la cambia.
 - La ISO de Windows 11 ARM64, descargada de Microsoft.
 - Homebrew con `brew install qemu wimlib mtools`, y Python (`xcode-select --install`).
+- Terminal con **Acceso total al disco** (Ajustes del Sistema, Privacidad y seguridad). Sin ese permiso macOS no deja abrir
+  el disco, ni siquiera con tu contraseña. Al terminar puedes quitárselo.
 - Para arrancar Windows en el Mac sigue haciendo falta el portátil Linux por USB (ver el `README.md` del repositorio).
 
 ## Uso
 
-1. Descomprime el paquete y abre Terminal en su carpeta.
+1. Descomprime el paquete y abre Terminal en su carpeta. Si ya tienes el ZIP de la GPU 0.2.2.41, puedes ponerlo
+   junto a `instalar.command` con su nombre original. Se comprueba con la misma suma SHA-256 que la descarga.
 2. Opcional, para probar sin escribir nada en el disco: `bash instalar.command --ensayo`
 3. `bash instalar.command`
 
 Encuentra el disco por su número de serie, te enseña cuál es y espera a que escribas `SI`. macOS te pide la contraseña
-porque hay que abrir el disco entero. No borra ni formatea nada.
+porque hay que abrir el disco entero. No borra ni formatea nada. Descarga el driver de GPU (37 MB, de este repositorio) y
+Python para Windows (11 MB, de python.org), y comprueba la suma de los dos.
 
-Si ya estás dentro de Windows, puedes usar solo la carpeta `DBM`, en PowerShell como administrador:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File instalar-drivers.ps1 -Paso ethernet
-```
+Si ya estás dentro de Windows, puedes usar solo la carpeta `DBM`: mira «Instalar a mano» en [`DBM/LEEME.md`](DBM/LEEME.md).
 
 ## Drivers
 
-| Driver | Versión | Estado de ese código en el Mac real |
+| Driver | Versión | En un Mac mini M4 real |
 |---|---|---|
-| Ethernet (BCM57762) | 0.1.1.0 | Funciona a 1 Gb/s |
-| DART (para Wi-Fi y Bluetooth) | 0.8.2.0 | Funciona |
-| Wi-Fi (BCM4388) | 0.151.0.0 | Funciona |
-| Bluetooth | 0.35.2.0 | Experimental |
-| Audio | 0.2.14.1 | Experimental. Se activa el conector de auriculares; el altavoz interno queda bloqueado |
-| HDMI | 0.1.26.5 | Funciona con el perfil HDMI y la pantalla indirecta |
-| Pantalla indirecta (IDD) | 0.1.27.4 | Queda en el almacén. Para activarla: `-Paso pantalla-idd`, con `devcon.exe` del WDK junto al guion |
-| GPU (Vulkan y D3D11) | 0.2.2.17 | Experimental. D3D12 no funciona |
+| Ethernet (BCM57762) | 0.1.1.0 | En uso |
+| DART (para Wi-Fi y Bluetooth) | 0.8.2.0 | En uso |
+| Wi-Fi (BCM4388) | 0.151.2.0 | **Sin estrenar**; la anterior, 0.151.0.0, en uso |
+| Bluetooth | 0.35.2.0 | En uso, experimental |
+| Auriculares, micrófono y altavoz interno | 0.2.14.102 | **Sin estrenar**; la anterior, 0.2.14.101, en uso |
+| Controlador HDMI | 0.1.57.0 | En uso |
+| Pantalla indirecta (IDD) | 0.1.53.0 | En uso |
+| GPU (Direct3D 11 y 12) | 0.2.2.41 | En uso, experimental |
+| Sonido por HDMI | 0.1.3.2 | En uso, con un UEFI que todavía no está publicado |
 
-Cada driver se activa solo cuando el arranque publica su dispositivo; eso depende del perfil de `scripts/usb4/`.
+Cada driver se activa solo cuando el arranque publica su dispositivo; eso depende del perfil de `scripts/usb4/`. Los drivers
+se han usado con una parte del portátil más nueva que la publicada: con la publicada **no se ha comprobado** que enciendan la
+pantalla nativa ni la gráfica.
+
+Qué pasa la primera vez, cómo se usan la gráfica y el refresco dinámico, y los fallos conocidos: [`DBM/LEEME.md`](DBM/LEEME.md).
 
 ## Qué cambia en tu Windows
 
@@ -53,24 +59,33 @@ Cada driver se activa solo cuando el arranque publica su dispositivo; eso depend
 - Copia el paquete a `C:\ProgramData\DualBootM4` y el firmware de radio a `C:\NTASI`.
 - **Bloquea Windows Update**: una actualización puede cambiar el kernel y dejar ese Windows sin arrancar en el Mac. Eso
   también deja a Windows sin parches de seguridad; tenlo en cuenta si lo conectas a Internet.
-- Crea la tarea «DualBootM4 Audio», que activa el conector de auriculares en cada arranque.
+- **Activa el altavoz interno** en el primer arranque, con el límite de volumen del driver. Solo se ha probado en un Mac.
+- Crea tareas que al iniciar sesión encienden y vigilan la pantalla, la gráfica y el sonido, tres iconos en el escritorio y
+  uno en el menú Inicio, y el servicio HDMI-CEC.
+- La pantalla y el Mac dejan de apagarse solos, y se quita el inicio rápido.
 
 El firmware y la calibración de Wi-Fi y Bluetooth se sacan de **tu propio macOS** y se guardan en `DBM/firmware`.
 Son de Apple y de tu equipo: no los compartas. El paquete publicado no los lleva.
 
 ## Límite conocido
 
-La extensión HAL del Windows de este proyecto usa un certificado de prueba de Microsoft que **caduca el 6 de enero de
-2027**. Este instalador no la toca, pero instalar ese Windows desde cero después de esa fecha puede fallar.
+El certificado de la extensión HAL del M4 caduca el **6 de enero de 2027 a las 22:25 UTC**. Este paquete deja esa
+extensión intacta. El ensayo virtual del 8 de enero no cargó la extensión. Queda por comprobar el arranque en el M4
+después del vencimiento.
 
 ## Deshacerlo
 
-En Windows, como administrador: `pnputil /enum-drivers` muestra los paquetes firmados por «DualBootM4 local test» y
-`pnputil /delete-driver oemNN.inf /uninstall` quita cada uno. Windows vuelve a usar la versión anterior si la tenía.
-Para permitir otra vez Windows Update, borra `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate`. La tarea se
-borra con `schtasks /delete /tn "DualBootM4 Audio"`.
+En Windows, como administrador:
 
-## Fuentes
+1. `powershell -ExecutionPolicy Bypass -File C:\ProgramData\DualBootM4\instalar\dbm\poner-arranque.ps1 -Quita` borra las
+   tareas y los iconos. La del sonido se borra con `schtasks /delete /tn "DualBootM4 Audio"`.
+2. `C:\ProgramData\DualBootM4\instalar\programas\cec.exe quitar` quita el servicio HDMI-CEC.
+3. `pnputil /enum-drivers` muestra los paquetes firmados por «DualBootM4 local test» y
+   `pnputil /delete-driver oemNN.inf /uninstall` quita cada uno. Windows vuelve a usar la versión anterior si la tenía.
+4. Para permitir otra vez Windows Update, borra `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate`.
 
-Los drivers son MIT (ver `LICENCIA.txt`) y se compilan de `glass/ramas/` y `glass/0004-*.patch`. El driver de GPU no va
-en este paquete: se descarga de la publicación `v0.2.2.17-gpu` y se comprueba su SHA-256.
+## Fuentes y licencias
+
+Los drivers son MIT (ver `LICENCIA.txt`), con partes de terceros cuyos avisos están en `DBM/licencias`. El repositorio tiene
+las fuentes de versiones anteriores (`glass/ramas/`, `fuentes/`); las de estas todavía no están publicadas. El driver de GPU
+no va en este paquete: se descarga de la publicación `v0.2.2.41-gpu` y se comprueba su SHA-256.

@@ -174,7 +174,7 @@ Pruebas de host de Glass (`tools/driver test all`, copia temporal, clang 23.1.7)
   Captura de diagnóstico de solo lectura (SIGUSR1 al lanzador, 04:45Z) antes de saber lo de la IP: sin bugcheck, CPU en el bucle de reposo, todos los
   controladores cargados, escritorio en pantalla (miniatura de 192×108 vista; nada más). Guardada en `…/20261218T034805Z-usb4-m6/diag/`.
 - 18-dic 04:55Z: los workflows de sonda/R0 (wf_23f20fdf-c5a), los verificadores y el análisis del jack (wf_6616dc28-34f) fallaron por el **límite de
-  uso de Fable** (vuelve el 21-dic 23:00 hora de Uruguay). La sesión sigue con Opus 5.5. Restos del intento: `Glass-sonda` solo tiene un fichero sin
+  uso de Fable**. La sesión sigue con Opus 5.5. Restos del intento: `Glass-sonda` solo tiene un fichero sin
   seguimiento (`integration/agx-wddm-g16g/mmio_stages123.c`); `dbm-tools-v3` no llegó a crearse; v2 intacto (su `TOOLS_VERSION.json` está desfasado
   desde el 16-dic 16:44Z, cuando se editó `dbm_launch.py`; no lo tocó nadie hoy).
 - 18-dic 05:03Z: **referencia de reposo del estado A** (arranque 25, 1 h 13 min tras arrancar; escritorio con el Administrador de tareas y Steam abiertos),

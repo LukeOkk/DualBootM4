@@ -14,11 +14,13 @@ struct TerminarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Falta autorizar el arranque")
+                Text(modelo.teniaArranque ? "Preparar el próximo arranque" : "Falta autorizar el arranque")
                     .font(.system(size: 27, weight: .bold))
                     .tracking(-0.45)
                     .accessibilityAddTraits(.isHeader)
-                Text("Windows ya está en el disco. Apple solo deja dar este permiso apagando el Mac y entrando en las opciones de arranque.")
+                Text(modelo.teniaArranque
+                     ? "Windows ya está en el disco. Si ya autorizaste AuraJ773G, basta con actualizar el perfil del portátil."
+                     : "Windows ya está en el disco. Para autorizar el arranque hay que apagar el Mac y entrar en las opciones de arranque.")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
@@ -63,12 +65,12 @@ struct TerminarView: View {
 struct EnsayadoView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Todo listo para instalar")
+            Text("Comprobaciones completadas")
                 .font(.system(size: 27, weight: .bold))
                 .tracking(-0.45)
                 .accessibilityAddTraits(.isHeader)
             Aviso(icono: "checkmark.circle.fill", titulo: "La prueba salió bien",
-                  detalle: "Windows se preparó, la máquina virtual arranca y tus discos pasan las comprobaciones. No se escribió nada en ningún disco.",
+                  detalle: "La app preparó los archivos, inició la máquina virtual y leyó ambos discos. Las particiones siguen intactas.",
                   color: .green)
             Text("Lo que no se prueba aquí: el borrado, la instalación y el arranque en el Mac.")
                 .font(.system(size: 12))

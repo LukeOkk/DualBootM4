@@ -86,7 +86,7 @@ struct Cabecera: View {
             Text("DualBootM4")
                 .font(.system(size: 17, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-            Chip(texto: "BETA")
+            Chip(texto: "BETA " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"))
             Spacer(minLength: 12)
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 19, weight: .regular))
@@ -289,7 +289,9 @@ struct PieAcciones: View {
     private var nota: String {
         switch modelo.pantalla {
         case .elegir, .elegirSinISO: "Windows va en un disco externo. macOS se queda donde está."
-        case .disco: "El disco externo elegido se borrará por completo."
+        case .disco: modelo.discoSeleccionado == nil
+            ? "Selecciona un disco. Instalar borrará todo su contenido."
+            : "El disco externo elegido se borrará por completo."
         case .instalando, .clave: modelo.puntoSinRetorno ? "No apagues el Mac ni desconectes el disco." : ""
         case .revisar, .confirmar, .terminar, .ensayado, .error: ""
         }

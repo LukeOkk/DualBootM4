@@ -38,14 +38,37 @@ if [ -z "$ISO" ]; then
 fi
 echo "Windows: $ISO"
 
-# 3. El driver de GPU ya está publicado aparte: se descarga y se comprueba.
-GPU=DBM/drivers/8-gpu
-if [ ! -f "$GPU/AppleAgxWddm.sys" ]; then
-    echo "Descargo el driver de GPU (93 MB)…"
-    curl -fL --progress-bar -o gpu.zip https://github.com/LukeOkk/DualBootM4/releases/download/v0.2.2.17-gpu/AppleAgxWddm-g16r-0.2.2.17-win-arm64.zip || parar "no pude descargar el driver de GPU."
-    echo "3fd53d58c04e00e4b1533f7a90977cc305c42e852d727224ac5b79fff9253370  gpu.zip" | shasum -a 256 -c - >/dev/null || parar "el driver de GPU descargado no coincide con su suma."
-    mkdir -p "$GPU" && unzip -qo gpu.zip -d "$GPU" && rm -f gpu.zip || parar "no pude abrir el driver de GPU."
-fi
+# 3. El driver de GPU y Python para Windows están publicados aparte: se descargan y se comprueban.
+bajar() (
+    # nombre, archivo esperado, carpeta dentro de DBM, dirección, SHA-256
+    temp=$(mktemp -d ./pieza.XXXXXXXX) || parar "no pude preparar la descarga."
+    trap 'rm -rf "$temp"' EXIT
+    origen="${4##*/}"
+    if [ -f "$origen" ]; then
+        cp "$origen" "$temp/archivo.zip" || parar "no pude leer $origen."
+    else
+        echo "Descargo $1…"
+        curl -fL --progress-bar -o "$temp/archivo.zip" "$4" || parar "no pude descargar $1."
+    fi
+    echo "$5  $temp/archivo.zip" | shasum -a 256 -c - >/dev/null || parar "$1 no coincide con su suma."
+    unzip -qo "$temp/archivo.zip" -d "$temp/nuevo" && [ -f "$temp/nuevo/$2" ] || parar "no pude abrir $1."
+    mkdir -p "$(dirname "DBM/$3")" || parar "no pude crear la carpeta para $1."
+    if [ -e "DBM/$3" ]; then
+        mv "DBM/$3" "$temp/anterior" || parar "no pude sustituir $1."
+    fi
+    if ! mv "$temp/nuevo" "DBM/$3"; then
+        if [ -e "$temp/anterior" ]; then
+            mv "$temp/anterior" "DBM/$3" || { trap - EXIT; parar "la copia anterior se conserva en $temp/anterior."; }
+        fi
+        parar "no pude instalar $1."
+    fi
+)
+bajar "el driver de GPU (37 MB)" AppleAgxWddm.sys drivers/8-gpu \
+    https://github.com/LukeOkk/DualBootM4/releases/download/v0.2.2.41-gpu/AppleAgxWddm-g16r-0.2.2.41-win-arm64.zip \
+    4cf1c6fdc9c5fa7217e1ecb8c67c2ce94261685e84164e85765b1b5195290494 || exit 1
+bajar "Python para Windows (11 MB)" python.exe dbm/python \
+    https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-arm64.zip \
+    7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614 || exit 1
 
 # 4. Wi-Fi y Bluetooth: el firmware y la calibración salen de ESTE Mac y no se envían a ningún sitio.
 if [ ! -f DBM/firmware/wifi/SHA256SUMS ] || [ ! -f DBM/firmware/bluetooth/SHA256SUMS ]; then

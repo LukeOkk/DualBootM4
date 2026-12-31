@@ -1,0 +1,4 @@
+# Con estos juegos abiertos manda la pantalla normal y el DRR vuelve al cerrarlos. Con ! delante, el juego se ve bien con el DRR y no se quita.
+!cs2
+ffxvi
+HorizonForbiddenWest

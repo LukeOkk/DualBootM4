@@ -1,0 +1,1 @@
+Cada arranque enciende la GPU en WDDM 3.1 (lo lee rearmar.ps1). Borrar este archivo para volver a 2.4.

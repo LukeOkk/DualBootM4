@@ -1,5 +1,6 @@
 Los drivers, las herramientas y los guiones de este paquete son de Aurora Silicon (Glass) y del proyecto DualBootM4,
-bajo la licencia MIT. El driver de GPU se descarga aparte, con sus propias licencias (ver su LEEME.md).
+bajo la licencia MIT. Las partes de terceros y sus avisos están en DBM/licencias. El driver de GPU se descarga aparte, con
+sus propias licencias (carpeta licencias de su zip), y Python para Windows, de python.org.
 No incluye firmware ni calibración de Apple, ni archivos de Windows o del WDK de Microsoft.
 
 MIT License

@@ -8,8 +8,8 @@
 # arranque comprobado bueno, así que un cuelgue en ese paso no se repite. Parar: touch usb4/HDMI-AUTO-PARAR.
 U=/home/deck/dualbootm4-tareas/t06/usb4; L=/home/deck/dualbootm4-logs/directo; LOG=$L/hdmi-auto.log
 log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
-ip_win() { for n in 12 $(seq 30 60) $(seq 2 29) $(seq 61 80); do timeout 1 bash -c "echo > /dev/tcp/192.168.1.$n/22" 2>/dev/null || continue
-  [ "$(timeout 10 ssh -n -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostName=192.168.1.$n dbm-windows hostname 2>/dev/null | tr -d '\r')" = J773G-WIN ] && { echo 192.168.1.$n; return; }; done; }
+ip_win() { for n in 12 $(seq 30 60) $(seq 2 29) $(seq 61 80); do timeout 1 bash -c "echo > /dev/tcp/<RED-LOCAL>.$n/22" 2>/dev/null || continue
+  [ "$(timeout 10 ssh -n -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostName=<RED-LOCAL>.$n dbm-windows hostname 2>/dev/null | tr -d '\r')" = J773G-WIN ] && { echo <RED-LOCAL>.$n; return; }; done; }
 hecho=""; log "inicio"
 while :; do
   sleep 20

@@ -1,4 +1,9 @@
 DBM/firmware/
 DBM/drivers/8-gpu/
+DBM/dbm/python/
 __pycache__/
-gpu.zip
+pieza.zip
+pieza/
+pieza.*/
+AppleAgxWddm-*.zip
+python-*-embed-arm64.zip

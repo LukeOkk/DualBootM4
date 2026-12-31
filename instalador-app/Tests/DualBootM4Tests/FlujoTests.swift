@@ -28,7 +28,9 @@ struct FlujoTests {
         #expect(modelo.carga == .cargando && !modelo.macListo && modelo.discoSeleccionado == nil)
         await modelo.cargarEstado()
         #expect(modelo.carga == .lista && modelo.macListo)
-        #expect(modelo.discoSeleccionado?.apto == true && modelo.usuarioWindows == "ana")
+        #expect(modelo.discoSeleccionado == nil && modelo.usuarioWindows == "ana")
+        let candidato = modelo.estado.discos.first(where: \.apto)
+        modelo.serieSeleccionada = try #require(candidato).serie
         let iso = FileManager.default.temporaryDirectory.appendingPathComponent("prueba-\(UUID().uuidString).iso")
         try Data("no es una ISO".utf8).write(to: iso)
         modelo.aceptarArchivoArrastrado(iso)
@@ -206,6 +208,20 @@ struct FlujoTests {
         modelo.claveMac = "clave de prueba"
         modelo.enviarClave()
         try await espera { modelo.pantalla == .ensayado }
+    }
+
+    @Test func buscarDiscosNoEligeNiSustituyeElDestino() async throws {
+        let modelo = Modelo()
+        await modelo.cargarEstado()
+        #expect(modelo.discoSeleccionado == nil && !modelo.puedeContinuarDisco)
+        let candidato = modelo.estado.discos.first(where: \.apto)
+        let elegido = try #require(candidato)
+        modelo.serieSeleccionada = elegido.serie
+        await modelo.cargarEstado()
+        #expect(modelo.discoSeleccionado?.serie == elegido.serie && modelo.puedeContinuarDisco)
+        modelo.serieSeleccionada = "DESCONECTADO"
+        await modelo.cargarEstado()
+        #expect(modelo.serieSeleccionada.isEmpty && !modelo.puedeContinuarDisco)
     }
 
     @Test func sinAccesoTotalNoDejaSeguir() async throws {

@@ -12,7 +12,7 @@ el disco se abre en solo lectura y todo lo escrito va a un archivo temporal.
 import argparse, os, pathlib, pwd, re, shutil, subprocess, sys, time, uuid
 
 AQUI = pathlib.Path(__file__).resolve().parent
-PASOS = ("ethernet", "dart", "wifi", "bluetooth", "audio", "hdmi", "pantalla-idd", "gpu")
+PASOS = ("ethernet", "dart", "wifi", "bluetooth", "audio", "hdmi", "pantalla-idd", "gpu", "sonido-hdmi", "cec", "arranque")
 
 
 def crlf(origen, destino):

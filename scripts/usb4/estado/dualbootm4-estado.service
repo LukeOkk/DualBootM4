@@ -1,0 +1,11 @@
+[Unit]
+Description=DualBootM4: dice a Windows, por la red local, si la gráfica del Mac tiene corriente
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/dualbootm4/estado/estado.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

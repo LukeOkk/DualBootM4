@@ -93,7 +93,7 @@ struct ElegirView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Para arrancarlo hace falta, cada vez, un portátil con Linux conectado por USB, que se prepara aparte. Todavía sin aceleración 3D para Direct3D 11 y 12.")
+                Text("Para arrancarlo hace falta, cada vez, un portátil con Linux conectado por USB, que se prepara aparte. La aceleración 3D (Direct3D 11 y 12) es experimental y la enciende ese portátil.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -120,7 +120,7 @@ struct ElegirView: View {
                 .strokeBorder(Tema.acento, lineWidth: 1.5)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Windows 11, seleccionado. Windows 11 Pro para ARM, nativo en tu Mac mini M4, con los drivers del proyecto. Para arrancarlo hace falta, cada vez, un portátil con Linux conectado por USB, que se prepara aparte. Todavía sin aceleración 3D para Direct3D 11 y 12.")
+        .accessibilityLabel("Windows 11, seleccionado. Windows 11 Pro para ARM, nativo en tu Mac mini M4, con los drivers del proyecto. Para arrancarlo hace falta, cada vez, un portátil con Linux conectado por USB, que se prepara aparte. La aceleración 3D (Direct3D 11 y 12) es experimental y la enciende ese portátil.")
     }
 
     private var selectorISO: some View {

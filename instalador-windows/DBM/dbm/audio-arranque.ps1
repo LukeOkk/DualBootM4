@@ -1,4 +1,4 @@
-﻿# DualBootM4 · activa el audio del jack (AppleAopAudio, T8132BootPolicy=1) en cada arranque.
+﻿# DualBootM4 · activa el jack y el altavoz interno (AppleAopAudio, T8132BootPolicy=1) en cada arranque.
 # Lo lanza la tarea programada "DualBootM4 Audio" (SYSTEM, al iniciar + 45 s).
 # Seguridad: el driver nunca ejecuta RUN en el primer arranque del dispositivo, y si un RUN o
 # un primer stream anterior quedó a medias (cuelgue), T8132RunArmed/T8132StreamArmed lo bloquean
@@ -17,6 +17,12 @@ $v = $null; if (-not [version]::TryParse([string]$ver, [ref]$v) -or $v.Major -ne
 $p = Get-ItemProperty -Path $dp -ErrorAction SilentlyContinue
 L "altavoz: Allow=$($p.SpeakerAllowRenderJ773g) Audible=$($p.SpeakerAudibleJ773g) Ceiling=$($p.SpeakerCeilingJ773g)"
 if ($p.T8132RunArmed -or $p.T8132StreamArmed) { L "marcas de cuelgue previas (RunArmed=$($p.T8132RunArmed) StreamArmed=$($p.T8132StreamArmed)); no activo"; exit 3 }
+# El driver instala el altavoz interno cerrado. Se abre una sola vez y con el límite de volumen propio del
+# driver (SpeakerCeilingJ773g no se toca). Si alguien lo calla después (altavoz.ps1 -Quita), se respeta.
+if ($null -eq $p.SpeakerAllowRenderJ773g -and $null -eq $p.SpeakerAudibleJ773g) {
+    foreach ($n in "SpeakerAllowRenderJ773g", "SpeakerAudibleJ773g") { New-ItemProperty -Path $dp -Name $n -PropertyType DWord -Value 1 -Force | Out-Null }
+    L "altavoz: abierto por primera vez"
+}
 New-ItemProperty -Path $dp -Name T8132BootPolicy -PropertyType DWord -Value 1 -Force | Out-Null
 pnputil /restart-device "$id" | Out-Null
 Start-Sleep -Seconds 15

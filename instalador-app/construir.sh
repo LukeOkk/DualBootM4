@@ -45,6 +45,10 @@ swift "$ROOT/Recursos/hacer-icono.swift" "$RESOURCES/DualBootM4.icns"
 if [[ -d "$ROOT/motor" ]]; then
   ditto "$ROOT/motor" "$RESOURCES/motor"
 fi
+if [[ -n "${DBM_GPU_ZIP:-}" ]]; then
+  mkdir -p "$RESOURCES/motor/descargas"
+  cp "$DBM_GPU_ZIP" "$RESOURCES/motor/descargas/AppleAgxWddm-g16r-0.2.2.41-win-arm64.zip"
+fi
 
 strip -S -x "$MACOS/DualBootM4"
 codesign --force --deep -s - --options runtime --entitlements "$ROOT/Recursos/DualBootM4.entitlements" "$APP"
