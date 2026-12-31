@@ -11,8 +11,9 @@ ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, 
 
 - Mac mini M4 (Mac16,10). Con cualquier otro modelo, la app se niega.
 - Un SSD NVMe en una caja **Thunderbolt o USB4**. **Se borra entero.** Los discos USB normales no valen.
-- **Un portátil con Linux conectado por USB en cada arranque.** Windows todavía no arranca sin él, y **esa parte no está
-  empaquetada**: hay que prepararla a mano. Lee [El portátil](#el-portátil) antes de borrar un SSD.
+- **Un anfitrión Linux conectado por USB en cada arranque.** El anfitrión proporciona el túnel USB4/Thunderbolt al SSD
+  externo y comunica a Windows el estado de alimentación de la GPU. Esa parte se prepara aparte. Lee
+  [El portátil](#el-portátil) antes de borrar un SSD. La GPU no requiere el perfil UEFI de HDMI nativo.
 - La ISO de Windows 11 ARM64, **build 26300.9457**, que consigues tú. Probada en español de México, edición Pro.
 - 45 GB libres en el disco interno mientras instala. Después quedan ocupados 17 GB para el arranque.
 - Homebrew con `qemu`, `wimlib` y `mtools`, y Python (`xcode-select --install`). La app te dice qué falta.
@@ -27,7 +28,7 @@ ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, 
 4. Elige la ISO, selecciona el SSD y escribe tu usuario de Windows. Si el SSD ya contiene Windows y quieres
    conservarlo, evita la opción **Instalar**. Esa opción borra el SSD entero.
 5. Pulsa **Probar sin instalar**. Prepara archivos temporales en macOS, comprueba el acceso a los discos e inicia la
-   máquina virtual sin modificar las particiones. El arranque nativo queda pendiente de comprobar.
+   máquina virtual sin modificar las particiones.
 6. Pulsa **Instalar…**, confirma el borrado y escribe la contraseña de tu Mac. La app la usa para los discos y, al final,
    para cambiar el disco de arranque; solo la tiene en memoria mientras trabaja.
 7. Son unos 15 minutos más la descarga de 3 GB. No desconectes el SSD.
@@ -77,13 +78,13 @@ Cómo se usa cada cosa, el refresco dinámico, los fallos conocidos y cómo quit
 - **SSD externo:** se borra y queda con Windows.
 - **Disco interno:** tu volumen de macOS se encoge 17 GB y aparecen dos volúmenes, `AuraJ773G` y `J773GESP`. macOS y tus
   archivos no se tocan.
-- **Disco de arranque:** pasa a ser `AuraJ773G`. Si enciendes el Mac sin el portátil, se queda esperándolo.
+- **Disco de arranque:** pasa a ser `AuraJ773G`. Si enciendes el Mac sin el anfitrión Linux conectado, se queda esperándolo.
 - **Seguridad:** al enrolar, solo el volumen `AuraJ773G` baja a seguridad permisiva. macOS sigue con la suya.
 
 ## El portátil
 
 La app deja Windows en el SSD y el arranque en el Mac. Lo que enciende el túnel al SSD y lanza Windows son los guiones de
-`scripts/usb4/` del repositorio, que **llevan rutas del equipo de pruebas (`/home/deck/…`) y hay que adaptar**. Hace falta:
+`scripts/usb4/` del repositorio. Incluyen rutas locales que hay que adaptar al anfitrión Linux. Hace falta:
 
 1. El firmware: `xz -dk binarios/MACMINI2024_EFI-m7b.fd.xz`. En el perfil que te da la app, pon su ruta completa en
    `mu.path`. Los identificadores de tus discos y la suma del firmware ya van puestos.
@@ -95,14 +96,15 @@ La app deja Windows en el SSD y el arranque en el Mac. Lo que enciende el túnel
 Ese es el perfil básico: escritorio con la imagen del arranque y red por cable. Lo demás pide otro perfil del portátil:
 
 - **Wi-Fi y Bluetooth:** el UEFI `m7w` y lo que dice `windows-siempre.env.ejemplo`.
-- **Pantalla HDMI nativa y gráfica:** el UEFI `hdmi-adopt`, el cargador `aura-hdmi-adopt.bin` y lo que dice
-  `windows-siempre.env.hdmi-con-reserva-gpu.ejemplo`. Además, el portátil tiene que decir a Windows que la gráfica tiene
-  corriente: `scripts/usb4/estado/estado.py`, con su servicio de systemd. Usa el puerto 8770, el mismo que
-  `dualbootm4-windows-compartido.service`: no pongas los dos.
+- **Gráfica:** beta 4 incluye la GPU G16G experimental con Direct3D 11 y 12, confirmada en uso en un Mac mini M4.
+  No requiere el perfil UEFI de HDMI nativo. El servicio del anfitrión informa a Windows del estado de alimentación
+  antes de activarla. El anfitrión Linux sigue siendo necesario para el túnel USB4/Thunderbolt del SSD.
+- **Pantalla HDMI nativa:** el UEFI `hdmi-adopt`, el cargador `aura-hdmi-adopt.bin` y lo que indica
+  `windows-siempre.env.hdmi-con-reserva-gpu.ejemplo`. Este perfil es para la salida de pantalla, no para habilitar la GPU.
 - **Sonido por HDMI:** un UEFI que anuncie el dispositivo `NTAS0013`. Ninguno de los publicados lo hace todavía.
 
-> **La parte del portátil publicada es la del 21 de diciembre.** Los drivers de esta versión se han usado con una más nueva
-> que aún no está publicada. Con la publicada **no se ha comprobado** que enciendan la pantalla nativa ni la gráfica.
+> El arranque nativo con beta 4 está confirmado. La salida HDMI nativa y el sonido HDMI tienen requisitos UEFI propios.
+> La GPU no depende del perfil HDMI nativo. En esta versión, el anfitrión comunica el estado de energía y mantiene el túnel USB4.
 
 ## Quitarlo
 

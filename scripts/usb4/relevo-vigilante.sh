@@ -3,7 +3,7 @@
 # 1) PARAR-WINDOWS: el vigilante viejo sale en el tope de su bucle, cuando acabe la sesión actual;
 # 2) cuando el servicio queda inactivo: se instala windows-siempre.sh.nuevo, se quita PARAR-WINDOWS,
 #    se recupera el env de prueba si el viejo lo apartó por el tope (rc=124) y se arranca el servicio.
-U=/home/deck/dualbootm4-tareas/t06/usb4; DIR=/home/deck/dualbootm4-logs/directo; LOG=$DIR/windows-siempre.log
+U=$HOME/dualbootm4-tareas/t06/usb4; DIR=$HOME/dualbootm4-logs/directo; LOG=$DIR/windows-siempre.log
 log() { echo "$(date -u +%FT%TZ) relevo: $*" | tee -a "$LOG"; }
 [ -s "$U/windows-siempre.sh.nuevo" ] && bash -n "$U/windows-siempre.sh.nuevo" || { log "falta o no compila windows-siempre.sh.nuevo: no hago nada"; exit 2; }
 touch "$U/PARAR-WINDOWS"; log "PARAR-WINDOWS puesto: el vigilante viejo saldrá al acabar la sesión actual"

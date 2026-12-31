@@ -198,7 +198,7 @@ Lo hice yo (sin Codex: OpenCode y Gemini no están en el portátil). Scripts en 
   swap) → PHY_RESET_N (CTRL 0x1b). Después: dominios, reconfig 1,9 ms, **HELLO v11..12 → v12, EPMAP 0,1,2,0x20,
   crashlog 0x1000b040 y syslog 0x1000f044 en SRAM, IOP 0x20, AP 0x20**, LSTX (rc+0x0c=0x2, pin AOP 17 → PERIPH 1)
   y syslog «[main.c:60] #ACIO FW IS READY#» + rc+0xa8 = 0x1000000 (estado 1) en 12 ms.
-- Salidas: /home/deck/dualbootm4-logs/directo/20261215T111707Z-usb4-p3
+- Salidas: $HOME/dualbootm4-logs/directo/20261215T111707Z-usb4-p3
 - Siguiente: NHI anillo 0 (DART de acio0 + descriptores) → leer el router del host por config space (hito M1).
 
 ## 15-dic 11:20Z · Tarea 06 · **HITO M1: el router del host responde por el anillo 0 del NHI** (trasero 1, acio0)
@@ -212,12 +212,12 @@ Script ~/dualbootm4-tareas/t06/usb4/usb4_p4_m1.py, en la misma sesión que el pa
 - Lectura ROUTER_CS_0..4 de la ruta 0 (espacio SWITCH): TX completado (desc 0xe11010), RX PDF=1, 36 bytes,
   CRC32C OK: [0x80000000, 0x0, 0x438a000, **0x200e05ac**, 0x1c71b, 0, 0, 0x2000000a]. Vendor 0x05AC (Apple),
   device 0x200E (el ADT dice vid-did 0x200805ac). CS_5..7: [0, 0x1000000, 0], CRC OK.
-- Salidas: /home/deck/dualbootm4-logs/directo/20261215T112034Z-usb4-p4
+- Salidas: $HOME/dualbootm4-logs/directo/20261215T112034Z-usb4-p4
 - Siguiente (M2): desbloquear el adaptador de lane, escribir el «cable word» (VSE de Apple, palabra 1), esperar el
   enlace en LANE_ADP_CS_1 y leer el router de la caja (vendor 0x174C). Hace falta la orientación del cable (ACE3).
 
 ## 15-dic 11:37Z · Tarea 06 · **HITO M2: enlace USB4 con la caja Raycue y lectura de su router** (trasero 1)
-Scripts: usb4_p5_ace.py (ACE3 por SPMI, solo lectura) → usb4_p3_phy_cio.py --swap → usb4_p6_m2.py. Salida: /home/deck/dualbootm4-logs/directo/20261215T113629Z-usb4-p6
+Scripts: usb4_p5_ace.py (ACE3 por SPMI, solo lectura) → usb4_p3_phy_cio.py --swap → usb4_p6_m2.py. Salida: $HOME/dualbootm4-logs/directo/20261215T113629Z-usb4-p6
 - ACE3 hpm0 (nub-spmi-a0, esclavo 0xc, acio-parent = acio0) leído por SPMI con el protocolo de selección del SN201202x:
   MODE 'APP ', STATUS 0x108280ff (enchufado, **al revés**, fuente, host), DATA_STATUS 0x96800013 (conexión, al revés,
   USB2, **USB4**), USB4_STATUS EUDO 0x2667e000 = USB4, cable USB4 Gen3 pasivo 5 A, PCIe/DP/TBT, host presente.
@@ -274,7 +274,7 @@ Script usb4_p7_tunel.py (idempotente sobre M2). Salidas …/directo/20261215T113
 
 ## 15-dic 11:54Z · Tarea 06 · **HITO M3: túnel PCIe por USB4 funcionando; el NVMe del Corsair aparece en el bus PCIe** (trasero 1)
 Cadena: reinicio → usb4_p3_phy_cio.py --swap → usb4_p2_arrancar.py (ahora con ATC0_USB_AON + ATC0_PCIE encendidos y pulso de
-reset de ATC0_PCIE antes del M3; tunable pcie-adapter 0x401e44000+0x1008 <6,6> tras FW ready) → usb4_p8_pcie.py. Salida: /home/deck/dualbootm4-logs/directo/20261215T115316Z-usb4-p8
+reset de ATC0_PCIE antes del M3; tunable pcie-adapter 0x401e44000+0x1008 <6,6> tras FW ready) → usb4_p8_pcie.py. Salida: $HOME/dualbootm4-logs/directo/20261215T115316Z-usb4-p8
 - Corrección (agente que leyó pcie-apple.c): el arranque en frío del PCIe-C NO va antes del M3; antes solo dominios + reset de
   ATC0_PCIE. Va después de activar PE en los dos adaptadores: pulso Intr2AXI (apciec0 reg[7]+0x80 = 1, sin releer), tunables
   debug/fabric (35, = ADT atc-apcie-fabric-tunables), tabla de reset del puerto (Linux T8132), RID2SID/MSIMAP a 0, 0x140|1,
@@ -289,7 +289,7 @@ reset de ATC0_PCIE antes del M3; tunable pcie-adapter 0x401e44000+0x1008 <6,6> t
 - Siguiente (M4): BARs + DART (bypass solo para el SID del NVMe) + Identify y lectura de LBA 0/1, solo lectura.
 
 ## 15-dic 12:00Z · Tarea 06 · **HITO M4: el NVMe del Corsair se lee por el túnel Thunderbolt** (solo lectura)
-Script usb4_p9_nvme.py, en la sesión del paso 8. Salida: /home/deck/dualbootm4-logs/directo/20261215T115734Z-usb4-p9 (número de serie borrado de los registros).
+Script usb4_p9_nvme.py, en la sesión del paso 8. Salida: $HOME/dualbootm4-logs/directo/20261215T115734Z-usb4-p9 (número de serie borrado de los registros).
 - Puentes 00:00.0/01:00.0/02:00.0: ventana de memoria 0x00100000-0x001fffff + MEM|BM; BAR0 del NVMe 64 bits de 16 KB en PCI
   0x00100000 = CPU 0xa00100000. CAP 0x203c013fff (MQES 16383, DSTRD 0, TO 30 s), VS 1.4.
 - DART dart-apciec0 (0x404000000): tunables + TCR/TTBR 0..63 a 0 + ERROR_MASK 0; RID2SID port0+0x828 = 0x80010300 (RID 03:00.0
@@ -340,7 +340,7 @@ Script usb4_p9_nvme.py, en la sesión del paso 8. Salida: /home/deck/dualbootm4-
   configuración emulado desde un aviso de PciIo a TPL_NOTIFY (antes del Start de NvmExpressDxe). WinPE de respaldo otra vez OK.
 
 ## 15-dic 13:28Z · Tarea 06 · **HITO M6: Mu arranca el bootmgfw del Corsair por el túnel USB4/PCIe** (intento 3)
-Salida: /home/deck/dualbootm4-logs/directo/20261215T132401Z-usb4-m6 (usb4_m6.sh + perfil-m6.json; Mu del portátil e50bb404…, AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe).
+Salida: $HOME/dualbootm4-logs/directo/20261215T132401Z-usb4-m6 (usb4_m6.sh + perfil-m6.json; Mu del portátil e50bb404…, AppleSiliconPkg/Drivers/J773gUsb4NvmeDxe).
 - 13:24:01 reinicio → 13:24:38 portador HDMI BGRA → 13:25:07 túnel + entrega (identidad del DART, registro en /chosen) → Mu.
 - Mu: «emulated config VID/DID 1987:5018» → NvmExpressDxe arranca el controlador (BlockIo de 2 TB, lecturas NvmeRead OK) →
   «J773g winboot: Windows ESP found after 0 ms (1 polls; 1 matching file systems…)» → «booting bootmgfw.efi (3120648 bytes) from
@@ -361,7 +361,7 @@ Salida: /home/deck/dualbootm4-logs/directo/20261215T132401Z-usb4-m6 (usb4_m6.sh 
   vectores, msi-address 0xfffff000; pcic0-bridge msi-vector-base 96 (32 vectores).
 
 ## 15-dic 13:58Z · Tarea 06 · **HITO M5: el túnel USB4 → PCIe → NVMe en C dentro de aura funciona en el Mac a la primera**
-Parche de Codex: /home/deck/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4-tunnel.patch (src/j773g_usb4.c, orden de proxy
+Parche de Codex: $HOME/dualbootm4-tareas/codex/usb4-m5/0001-aura-j773g-usb4-tunnel.patch (src/j773g_usb4.c, orden de proxy
 0xc93 P_HV_WINDOWS_J773G_USB4, opción standalone usb4=rear1, productor U4NV; 85 pruebas de host). Binario: usb4-m5/aura-proxy.bin
 (sha 094547e9…), cargado por chainload sobre el residente (usb4_m5_c.sh + usb4_m5_etapas.py, una etapa por llamada).
 - 13:58Z, desde frío: pmgr 6,8 ms · ace3 3,9 ms (DATA_STATUS 96800013, EUDO 2667e000, cable 0x13) · phy 6,5 ms · acio 1,00 s ·

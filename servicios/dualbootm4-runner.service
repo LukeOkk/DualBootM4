@@ -5,7 +5,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/home/deck/dualbootm4-kit/.venv/bin/python /home/deck/dualbootm4-runner/deck-runner.py --config /home/deck/dualbootm4-runner/config.json run
+ExecStart=%h/dualbootm4-kit/.venv/bin/python %h/dualbootm4-runner/deck-runner.py --config %h/dualbootm4-runner/config.json run
 Restart=always
 RestartSec=15
 TimeoutStopSec=300

@@ -3,7 +3,7 @@ import os
 import pytest
 from aura import t8132_pcie as tp
 
-ADT = "/home/deck/dualbootm4-tareas/t06/j773g-adt.bin"
+ADT = "$HOME/dualbootm4-tareas/t06/j773g-adt.bin"
 
 
 class Node:

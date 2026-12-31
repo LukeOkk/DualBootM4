@@ -617,7 +617,7 @@ class Launch:
         with open(os.path.join(self.out or ".", "gpu-epoch.json"), "w") as stream:
             json.dump(res, stream, indent=1, sort_keys=True, default=str)
 
-    GPU_POWER_ARM = "/home/deck/dualbootm4-tareas/t06/usb4/gpu-power.armar"
+    GPU_POWER_ARM = "$HOME/dualbootm4-tareas/t06/usb4/gpu-power.armar"
     PS_CLEAR_ON_SET = (1 << 28) | (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 8)
 
     def gpu_power_once(self, hv):

@@ -3,16 +3,16 @@
 # Uso: usb4_m5_c.sh [HASTA]   (runner en pausa; HASTA = etapa final, por defecto nvme-check)
 set -u
 HASTA=${1:-nvme-check}
-I=/home/deck/dualbootm4-runner/iterations/20261215-r3-windows-04
+I=$HOME/dualbootm4-runner/iterations/20261215-r3-windows-04
 PC=$I/proxyclient-bundle/proxyclient; DBM=$I/dbm-tools-bundle/dbm-tools/dbm_proxy.py
-PY=/home/deck/dualbootm4-kit/.venv/bin/python; U=/home/deck/dualbootm4-tareas/t06/usb4; P=/home/deck/dualbootm4-tareas/paso-proxy.sh
-CARRIER=${CARRIER:-/home/deck/dualbootm4-tareas/codex/usb4-m5/aura-proxy.bin}
+PY=$HOME/dualbootm4-kit/.venv/bin/python; U=$HOME/dualbootm4-tareas/t06/usb4; P=$HOME/dualbootm4-tareas/paso-proxy.sh
+CARRIER=${CARRIER:-$HOME/dualbootm4-tareas/codex/usb4-m5/aura-proxy.bin}
 SHA=${SHA:-094547e94b5c0f63f90099107d06c2d6fcfdb1f4e63d23cfa80546ecaaa0d267}
-OUT=/home/deck/dualbootm4-logs/directo/$(date -u +%Y%m%dT%H%M%SZ)-usb4-m5c; mkdir -p "$OUT"
+OUT=$HOME/dualbootm4-logs/directo/$(date -u +%Y%m%dT%H%M%SZ)-usb4-m5c; mkdir -p "$OUT"
 log() { echo "$(date -u +%T) $*" | tee -a "$OUT/m5.log"; }
 dev() { ls /dev/serial/by-id/usb-Aurora_Silicon_aura_uartproxy_*-if0${1:-0} 2>/dev/null | head -1; }
 para() { log "PARO: $*"; exit 1; }
-[ -f /home/deck/dualbootm4-runner/PAUSED ] || para "el runner no está en pausa"
+[ -f $HOME/dualbootm4-runner/PAUSED ] || para "el runner no está en pausa"
 [ "$(sha256sum < "$CARRIER" 2>/dev/null | cut -c1-64)" = "$SHA" ] || para "portador ausente o con otro sha: $CARRIER"
 log "salida $OUT, portador $CARRIER ($(sha256sum "$CARRIER" | cut -c1-12))"
 D=$(dev); [ -n "$D" ] || para "sin gadget"
@@ -39,5 +39,5 @@ while [ $(( $(date +%s) - t0 )) -lt 120 ]; do N=$(dev); [ -n "$N" ] && [ "$N" !=
 sleep 4; D=$N; log "proxy C: $(basename "$D")"
 timeout 25 $PY $DBM --pc $PC --dev "$D" wdt-off > "$OUT/wdt-off1.log" 2>&1
 $P usb4-m5c-etapas $U/usb4_m5_etapas.py {out} $HASTA > "$OUT/etapas.txt" 2>&1
-S=$(ls -dt /home/deck/dualbootm4-logs/directo/*usb4-m5c-etapas | head -1); cp "$S/salida.log" "$OUT/etapas.log" 2>/dev/null
+S=$(ls -dt $HOME/dualbootm4-logs/directo/*usb4-m5c-etapas | head -1); cp "$S/salida.log" "$OUT/etapas.log" 2>/dev/null
 log "etapas: $(grep -a -E '= |PARO|registro|ECAM|fin' "$S/salida.log" | tr '\n' ' ' | cut -c1-900)"

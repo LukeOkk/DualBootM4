@@ -1,5 +1,5 @@
---- /home/deck/dualbootm4-build/work/DualBootM4/hdmi-stage/proxy-adopt/aura/hv/__init__.py.antes-1080p	2026-12-21 11:23:23.109510261 -0300
-+++ /home/deck/dualbootm4-build/work/DualBootM4/hdmi-stage/proxy-adopt/aura/hv/__init__.py	2026-12-21 11:23:23.132184720 -0300
+--- $HOME/dualbootm4-build/work/DualBootM4/hdmi-stage/proxy-adopt/aura/hv/__init__.py.antes-1080p	2026-12-21 11:23:23.109510261 -0300
++++ $HOME/dualbootm4-build/work/DualBootM4/hdmi-stage/proxy-adopt/aura/hv/__init__.py	2026-12-21 11:23:23.132184720 -0300
 @@ -2692,14 +2692,27 @@
          ranges = list(struct.iter_unpack("<QQ", raw))
          # Restrict the M4 pilot to the observed private session pool, the boot

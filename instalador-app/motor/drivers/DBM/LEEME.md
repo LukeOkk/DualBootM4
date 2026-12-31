@@ -27,10 +27,10 @@ Paquete del 31 de diciembre de 2026. Lo ponen solos la app `DualBootM4.app` y `i
 - Windows 11 ARM64 en modo de prueba (`testsigning`), con una cuenta de administrador. Con una cuenta normal hay imagen, pero no arrancan el sonido HDMI, la gráfica ni el refresco dinámico (DRR); Ctrl+Alt+F9 sí funciona.
 - El firmware de Apple del Wi-Fi y el Bluetooth. No va aquí ni se puede publicar: el instalador de macOS lo saca de tu propio Mac y lo deja en `firmware\wifi` y `firmware\bluetooth`.
 - **Para la pantalla HDMI nativa:** que el portátil arranque el Mac con el perfil que se la entrega a Windows (`hdmi-adopt`). Con el perfil básico se ve la imagen del arranque y Windows no pregunta nada.
-- **Para la gráfica:** la pantalla nativa aprobada, y que el portátil le dé corriente y lo diga por la red local con `scripts/usb4/estado/estado.py`, del repositorio. Sin eso Windows funciona igual, sin aceleración 3D. Lo único probado es la pantalla en 4K a 120 o 144 Hz; si el monitor no llega a eso lo intenta con la imagen que haya, y si llega y está en otro modo, pregunta.
+- **Gráfica G16G 0.2.2.41:** Direct3D 11 y 12 en uso experimental, confirmado en un Mac mini M4. No requiere el perfil UEFI de HDMI nativo. El script de activación sí consulta `scripts/usb4/estado/estado.py` para comprobar la alimentación de la GPU; el anfitrión Linux también es necesario para el túnel USB4/Thunderbolt del SSD. La salida HDMI nativa tiene un requisito UEFI aparte.
 - **Para el sonido por HDMI:** un UEFI que anuncie el dispositivo `NTAS0013`. Los publicados en `binarios/` todavía no lo hacen, y con ellos ese driver se queda esperando.
 
-La parte del portátil que hay en el repositorio es la del 21 de diciembre. Estas versiones se han usado con una más nueva, que aún no está publicada: **con la publicada no se ha comprobado que enciendan la pantalla nativa ni la gráfica.**
+El arranque nativo con beta 4 está confirmado. La GPU funciona con la configuración UEFI usada en ese arranque, sin el perfil HDMI nativo. El anfitrión Linux sigue siendo parte del arranque del SSD externo y comunica el estado de energía que consulta el script de GPU.
 
 ## Instalar a mano
 

@@ -7,16 +7,16 @@
 # Uso: usb4_m6.sh PERFIL.json [boot_max_s]
 set -u
 PERFIL=$(readlink -f "$1"); BOOT_MAX=${2:-1500}
-I=/home/deck/dualbootm4-runner/iterations/20261215-r3-windows-04; LOC=/home/deck/dualbootm4-runner/local/20261215-r3-windows-04
+I=$HOME/dualbootm4-runner/iterations/20261215-r3-windows-04; LOC=$HOME/dualbootm4-runner/local/20261215-r3-windows-04
 PC=${PC_OVERRIDE:-$I/proxyclient-bundle/proxyclient}; TOOLS=${TOOLS_OVERRIDE:-$I/dbm-tools-bundle/dbm-tools}; DBM=$TOOLS/dbm_proxy.py
-PY=/home/deck/dualbootm4-kit/.venv/bin/python; U=/home/deck/dualbootm4-tareas/t06/usb4; P=/home/deck/dualbootm4-tareas/paso-proxy.sh
+PY=$HOME/dualbootm4-kit/.venv/bin/python; U=$HOME/dualbootm4-tareas/t06/usb4; P=$HOME/dualbootm4-tareas/paso-proxy.sh
 TUNEL=${TUNEL:-py}; TABLAS=0x10210000000
-if [ "$TUNEL" = c ]; then CARRIER=${CARRIER:-/home/deck/dualbootm4-tareas/codex/usb4-m5/aura-proxy.bin}; else CARRIER=${CARRIER:-$LOC/aura-hdmi-bgra.bin}; fi
-OUT=/home/deck/dualbootm4-logs/directo/$(date -u +%Y%m%dT%H%M%SZ)-usb4-m6; mkdir -p "$OUT"
+if [ "$TUNEL" = c ]; then CARRIER=${CARRIER:-$HOME/dualbootm4-tareas/codex/usb4-m5/aura-proxy.bin}; else CARRIER=${CARRIER:-$LOC/aura-hdmi-bgra.bin}; fi
+OUT=$HOME/dualbootm4-logs/directo/$(date -u +%Y%m%dT%H%M%SZ)-usb4-m6; mkdir -p "$OUT"
 log() { echo "$(date -u +%T) $*" | tee -a "$OUT/m6.log"; }
 dev() { ls /dev/serial/by-id/usb-Aurora_Silicon_aura_uartproxy_*-if0${1:-0} 2>/dev/null | head -1; }
 para() { log "PARO: $*"; exit 1; }
-[ -f /home/deck/dualbootm4-runner/PAUSED ] || para "el runner no está en pausa"
+[ -f $HOME/dualbootm4-runner/PAUSED ] || para "el runner no está en pausa"
 [ -s "$PERFIL" ] || para "falta el perfil"
 log "salida $OUT, perfil $PERFIL, túnel $TUNEL, portador $CARRIER ($(sha256sum < "$CARRIER" | cut -c1-12))"
 
@@ -55,7 +55,7 @@ timeout 120 $PY $DBM --pc $PC --dev "$D" nvme-init > "$OUT/nvme2.log" 2>&1 || pa
 # 4. túnel USB4 -> PCIe -> NVMe y entrega para Mu (todo seguido: la caja cae a USB3 a los ~10 s sin PCIe)
 if [ "$TUNEL" = c ]; then
 $P usb4-m6c-etapas $U/usb4_m5_etapas.py {out} nvme-check > "$OUT/etapas.txt" 2>&1
-S=$(ls -dt /home/deck/dualbootm4-logs/directo/*usb4-m6c-etapas | head -1); cp "$S/salida.log" "$OUT/etapas.log" 2>/dev/null
+S=$(ls -dt $HOME/dualbootm4-logs/directo/*usb4-m6c-etapas | head -1); cp "$S/salida.log" "$OUT/etapas.log" 2>/dev/null
 python3 - "$S/m5.json" "$OUT/usb4-nvme-registro.json" <<'EOP' || para "servicio C sin registro válido ($S)"
 import json, sys
 m = json.load(open(sys.argv[1])); r = m.get("registro") or {}
@@ -64,17 +64,17 @@ json.dump({"propiedad": "aura,usb4-nvme-j773g-v1", "hex": r["hex"], "flags": 7, 
 EOP
 if [ "${MSI:-1}" = 1 ]; then
   $P usb4-m6c-p12 $U/usb4_p12_msi.py {out} > "$OUT/p12.txt" 2>&1
-  S2=$(ls -dt /home/deck/dualbootm4-logs/directo/*usb4-m6c-p12 | head -1); grep -a -q -E 'identidad 0..0x7f OK|desplazado 0x60 0..0x1f OK' "$S2/salida.log" || para "MSIMAP sin identidad ($S2)"
+  S2=$(ls -dt $HOME/dualbootm4-logs/directo/*usb4-m6c-p12 | head -1); grep -a -q -E 'identidad 0..0x7f OK|desplazado 0x60 0..0x1f OK' "$S2/salida.log" || para "MSIMAP sin identidad ($S2)"
   log "MSIMAP OK (MSI_DESPL=${MSI_DESPL:-0})"
 fi
 log "túnel C y entrega OK: $(grep -a 'USB4: ' "$S/salida.log" | sed 's/.*USB4: //' | tr '\n' ';' | cut -c1-400)"
 else
 $P usb4-m6-p3 $U/usb4_p3_phy_cio.py {out} --swap > "$OUT/p3.txt" 2>&1
-S=$(ls -dt /home/deck/dualbootm4-logs/directo/*usb4-m6-p3 | head -1); grep -a -q 'rc+0xa8 = 0x1000000' "$S/salida.log" || para "p3/p2 sin firmware listo ($S)"
+S=$(ls -dt $HOME/dualbootm4-logs/directo/*usb4-m6-p3 | head -1); grep -a -q 'rc+0xa8 = 0x1000000' "$S/salida.log" || para "p3/p2 sin firmware listo ($S)"
 $P usb4-m6-p8 $U/usb4_p8_pcie.py {out} --vigilar 3 > "$OUT/p8.txt" 2>&1
-S=$(ls -dt /home/deck/dualbootm4-logs/directo/*usb4-m6-p8 | head -1); grep -a -q "1987:5018" "$S/salida.log" || para "p8 sin NVMe en el bus ($S)"
+S=$(ls -dt $HOME/dualbootm4-logs/directo/*usb4-m6-p8 | head -1); grep -a -q "1987:5018" "$S/salida.log" || para "p8 sin NVMe en el bus ($S)"
 $P usb4-m6-p10 $U/usb4_p9_nvme.py {out} --entrega $TABLAS > "$OUT/p10.txt" 2>&1
-S=$(ls -dt /home/deck/dualbootm4-logs/directo/*usb4-m6-p10 | head -1); [ -s "$S/usb4-nvme-registro.json" ] || para "p9 --entrega sin registro ($S)"
+S=$(ls -dt $HOME/dualbootm4-logs/directo/*usb4-m6-p10 | head -1); [ -s "$S/usb4-nvme-registro.json" ] || para "p9 --entrega sin registro ($S)"
 cp "$S/usb4-nvme-registro.json" "$OUT/"; log "túnel y entrega OK: $(grep -a -E '^(GPT|registro)' "$S/salida.log" | cut -c1-160 | tr '\n' ' ')"
 fi
 

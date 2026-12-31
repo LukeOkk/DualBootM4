@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sale (y despierta a Claude) en cuanto aparece un archivo nuevo en windows-compartido/entrada/; imprime los nuevos.
-E=/home/deck/dualbootm4-tareas/windows-compartido/entrada
+E=$HOME/dualbootm4-tareas/windows-compartido/entrada
 antes=$(ls "$E" | sort)
 while :; do
   sleep 5

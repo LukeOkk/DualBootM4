@@ -7,7 +7,7 @@
 #   Si con él Windows no llega a arrancar o cae con bugcheck, se aparta (.fallo-*) y se vuelve al perfil base.
 # Para: crear PARAR-WINDOWS o `systemctl --user stop dualbootm4-windows-siempre`.
 set -u
-U=/home/deck/dualbootm4-tareas/t06/usb4; DIR=/home/deck/dualbootm4-logs/directo; LOG=$DIR/windows-siempre.log
+U=$HOME/dualbootm4-tareas/t06/usb4; DIR=$HOME/dualbootm4-logs/directo; LOG=$DIR/windows-siempre.log
 ENVF=$U/windows-siempre.env
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG"; }
 gadget() { lsusb 2>/dev/null | grep -q '1209:316d'; }
@@ -35,7 +35,7 @@ fallos=0; n=0
 while :; do
   [ -e "$U/PARAR-WINDOWS" ] && { log "PARAR-WINDOWS presente: fin"; exit 0; }
   comprimir
-  [ -f /home/deck/dualbootm4-runner/PAUSED ] || { log "el runner no está en pausa: fin (no peleo con él)"; exit 1; }
+  [ -f $HOME/dualbootm4-runner/PAUSED ] || { log "el runner no está en pausa: fin (no peleo con él)"; exit 1; }
   PERFIL=$U/perfil-m7c.json; CARRIER=$U/aura-m7-kpp.bin; MODO=2560x1440@120; unset DBM_PCIE_DART DBM_RADIO_POLICY PC_OVERRIDE TOOLS_OVERRIDE DBM_RELINK DBM_RADIO_CFG_DIRECT DBM_RADIO_SAMPLE DBM_GPU_PROBE DBM_GPU_POWER DBM_GPU_POWER_KEEP DBM_GPU_EPOCH; PRUEBA=""
   # Base probada (m7e con Ethernet desde el 15-dic); la prueba, si existe, va encima y al fallar se aparta.
   [ -f "$U/windows-siempre.base.env" ] && . "$U/windows-siempre.base.env"

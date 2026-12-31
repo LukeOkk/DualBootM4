@@ -6,7 +6,7 @@
 #  2) esperar en el log del host "gpu-power: antes" de la sesión nueva;
 #  3) armar AgxwRenderArm (+ AgxwG16rWorkOnce con -t) y pnputil /restart-device.
 set -u
-T=/home/deck/dualbootm4-tareas/t06; L=/home/deck/dualbootm4-logs/directo
+T=$HOME/dualbootm4-tareas/t06; L=$HOME/dualbootm4-logs/directo
 ARG=""; [ "${1:-}" = "-t" ] && ARG="-Trabajo"
 ssh dbm-windows 'powershell -NoProfile -Command "$d=(Get-PnpDeviceProperty -InstanceId ''ACPI\AURA8132\0'' -KeyName DEVPKEY_Device_Driver).Data; Remove-ItemProperty -Path (''HKLM:\SYSTEM\CurrentControlSet\Control\Class\''+$d) -Name AgxwRenderArm -EA 0"' >/dev/null 2>&1
 bash $T/gpu-ciclo.sh | tail -1

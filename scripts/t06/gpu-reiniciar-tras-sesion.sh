@@ -2,7 +2,7 @@
 # DualBootM4 · tras una sesión GPU armada (y exportado el .reg): reinicio inmediato con el env de audio, para no
 # dejar el firmware de la GPU vivo y sin drenar (diseño 0.1.904 §9.3; cuelgue del arranque 57 a los ~35 min).
 set -u
-U=/home/deck/dualbootm4-tareas/t06/usb4; L=/home/deck/dualbootm4-logs/directo
+U=$HOME/dualbootm4-tareas/t06/usb4; L=$HOME/dualbootm4-logs/directo
 cp $U/windows-siempre.env.audio-r0-20261218 $U/windows-siempre.env
 [ -f $U/gpu-power.armar ] && mv $U/gpu-power.armar $U/gpu-power.armar.retirado-$(date -u +%Y%m%dT%H%M%SZ)
 P=$(ls -d $L/*-usb4-m6 | sort | tail -1)

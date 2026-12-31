@@ -1,6 +1,6 @@
 # Registro del encargo «Controladores e instaladores Normal y Rust» (Mac mini M4, J773g)
 
-Texto del encargo: `/home/deck/dualbootm4-tareas/ENCARGO-optimizar-drivers.md` (recibido el 17-dic-2026 ~20:10Z).
+Texto del encargo: `$HOME/dualbootm4-tareas/ENCARGO-optimizar-drivers.md` (recibido el 17-dic-2026 ~20:10Z).
 Este archivo es el registro único del proyecto: último estado verificado, revisiones, pruebas pendientes y siguiente paso seguro.
 Al reanudar, comprobar primero que nada de lo anotado haya cambiado.
 

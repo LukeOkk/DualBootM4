@@ -1,16 +1,15 @@
 # DualBootM4: Windows 11 ARM64 en un Mac mini M4
 
-> **Estado (31-dic-2026).** Windows 11 arranca y funciona en el Mac mini M4 con disco, red, Wi-Fi, Bluetooth, sonido, HDMI
-> nativo hasta 4K a 144 Hz con refresco dinámico y GPU acelerada con Direct3D 11 y 12. Todo es experimental y **arrancarlo
-> sigue pidiendo un portátil Linux conectado por USB**.
+> **Estado (31-dic-2026).** Windows 11 arranca y funciona en un Mac mini M4 con disco, red, Wi-Fi, Bluetooth, sonido, HDMI
+> nativo y GPU acelerada con Direct3D 11 y 12. La GPU G16G está en fase experimental y se confirmó en uso nativo.
+> La GPU no necesita el perfil UEFI de HDMI nativo. En esta versión, el anfitrión Linux sigue conectado por USB para el
+> túnel del SSD y para informar a Windows del estado de alimentación de la GPU.
 >
 > **Instalador:** [`DualBootM4.app`, beta 4](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.4-instalador-app), con todos los drivers.
-> **Lo que falta publicar:** los drivers son los del 31 de diciembre, pero la parte del portátil (cargador, UEFI y guiones) y
-> las fuentes que hay aquí son las del 21. Con ellas no se ha comprobado que los drivers nuevos enciendan la pantalla nativa
-> ni la GPU, y el sonido por HDMI no funciona.
+> La GPU funciona con la configuración UEFI del arranque beta 4. No requiere un perfil HDMI especial. El anfitrión Linux
+> sigue conectado por USB para dar acceso al SSD externo durante el arranque de Windows.
 
-Avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Mac16,10,
-placa J773g, SoC T8132), arrancado con la pila aurora-silicon:
+Avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Mac16,10), arrancado con la pila aurora-silicon:
 
 - **aura**: fork de m1n1, con proxy e hipervisor.
 - **Mu**: el UEFI.
@@ -18,8 +17,8 @@ placa J773g, SoC T8132), arrancado con la pila aurora-silicon:
 
 Un portátil Linux conectado por USB hace de anfitrión: carga aura y Mu en el Mac y vigila la sesión.
 
-Sin datos privados: los identificadores de discos, la IP local y el número de serie del Mac están sustituidos por
-marcadores (`<UUID-ESP-CORSAIR>`, `<UUID-J773GESP>`, `<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
+Los identificadores locales de discos, IP y número de serie se sustituyeron por marcadores (`<UUID-ESP>`, `<UUID-J773GESP>`,
+`<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
 Para usar los perfiles y guiones hay que volver a poner los valores reales del equipo.
 
 ## Instalador de Windows (app, beta 4, 31-dic-2026)
@@ -31,7 +30,8 @@ la [publicación v0.2.0-beta.4](https://github.com/LukeOkk/DualBootM4/releases/t
 
 **Se ha confirmado un arranque nativo con esta versión en un Mac mini M4.** La instalación completa desde cero con
 la app se ha verificado en imágenes de disco. Falta reproducir ese recorrido completo en otro SSD físico.
-Cada arranque requiere un equipo Linux conectado por USB. «Probar sin instalar» comprueba el acceso a los discos sin
+Cada arranque requiere un anfitrión Linux conectado por USB para el túnel USB4/Thunderbolt del SSD. La GPU consulta además
+el estado de alimentación a ese anfitrión, pero no depende del perfil HDMI nativo. «Probar sin instalar» comprueba el acceso a los discos sin
 modificar sus particiones.
 
 ## Instalador de solo los drivers (beta 4, 31-dic-2026)
@@ -48,7 +48,7 @@ Qué hace cada driver, la primera vez, los fallos conocidos y cómo quitarlos:
 
 | Objetivo | Estado |
 |---|---|
-| Windows 11 desde un SSD Corsair externo por Thunderbolt/USB4 (M1–M7) | ✅ Arranca hasta el escritorio |
+| Windows 11 desde un SSD NVMe externo por Thunderbolt/USB4 (M1–M7) | ✅ Arranca hasta el escritorio |
 | HDMI | ✅ Nativo: 4K a 120 y 144 Hz, 1080p hasta 288 Hz, refresco dinámico (DRR) y sonido por HDMI, con los drivers y la parte del portátil del 31-dic. Con lo publicado en `hdmi/` y `binarios/`: hasta 3840x2160@60 y 2560x1440@120, sin sonido HDMI. HDR sin confirmar a ojo |
 | Teclado y ratón USB | ✅ Drivers de Microsoft cargados |
 | Bugcheck 0x7B (el disco no daba interrupciones) | ✅ Corregido: el DART de PCIe-C deja pasar las corrientes 253/255 de los MSI |
@@ -74,12 +74,15 @@ Qué hace cada driver, la primera vez, los fallos conocidos y cómo quitarlos:
 | `glass/0004-glass-bcm57762-asic-57766.patch` | Driver Glass `AuroraBcm5776xNet` contra Glass `fec0f5e8`: acepta el ASIC 0x57766 del BCM57762 real (como tg3 de Linux), `JMB_2K_MMRR` en RDMA y MAC de ACPI (la de Apple) antes que la del chip. |
 | `mu/mu-j773g.patch` | Cambios a Mu contra `aurora-silicon/mu` @ `ef3748b5`: driver `J773gUsb4NvmeDxe`, reserva exacta de las tablas DART y, desde m7d, la tabla identidad compartida. |
 | `scripts/usb4/` | Guiones del portátil: encendido del túnel, MSI, diagnóstico y lanzador `usb4_m6.sh`. También los perfiles `perfil-m7*.json`, el vigilante `windows-siempre.sh` y la carpeta compartida `servidor-windows.py`. |
-| `scripts/usb4/estado/` | Servicio del portátil que dice a Windows, por la red local, si la GPU tiene corriente. Lo piden los drivers del 31-dic. |
+| `scripts/usb4/estado/` | Servicio del anfitrión que informa del estado de alimentación antes de que Windows active la GPU. |
 | `scripts/hdmi/` | Guiones de la puesta en marcha del HDMI. |
 | `servicios/` | Servicios systemd de usuario: vigilante que relanza Windows y carpeta compartida por LAN. |
 | `docs/HALLAZGOS.md` | Bitácora técnica detallada, con causas y mediciones. |
 | `docs/CONTEXTO-WINDOWS.md` | Instrucciones para un Claude Code que trabaje dentro de Windows. |
 | `binarios/` | Portadores de aura y firmware Mu ya compilados (los `.fd` comprimidos con xz). El sha256 de cada archivo sin comprimir está en `SHA256SUMS.sin-comprimir`. |
+
+Los perfiles JSON de `scripts/usb4/` usan `<HOME>` como marcador de las rutas locales. Sustitúyelo por la carpeta de inicio
+del anfitrión Linux antes de ejecutar el perfil. Los archivos `.env.ejemplo` sí se leen desde una shell y expanden `$HOME`.
 
 ## Versiones y cómo volver atrás
 
@@ -110,7 +113,7 @@ y `mu.sha256` a su suma.
 - `aura/aura-b-display-*`: cambios de aura para la adopción del DCP.
 - `fuentes/`: fuente completa del driver de GPU y de la etapa HDMI.
 - `scripts/windows/`, `scripts/t06/`, `scripts/usb4/`, `servicios/`: todo lo que se ejecuta en Windows y en el portátil.
-- `docs/REGISTRO-encargo.md`: registro completo del trabajo; `codex/`: encargos y resultados de Codex.
+- `docs/REGISTRO-encargo.md`: registro técnico resumido, sin órdenes de trabajo locales.
 
 Todo está saneado: sin usuario de Windows, huella de certificado, UUID de discos, direcciones IP/MAC ni número de serie. No hay firmware ni calibración de Apple, ni imágenes de Windows.
 

@@ -4,7 +4,7 @@
 # Requiere el monitor en su modo de alta resolución (framebuffer de arranque 2560x1440); si no, el lanzador
 # rechaza el perfil (rc=21) y el supervisor vuelve al perfil base.
 set -u
-U=/home/deck/dualbootm4-tareas/t06/usb4; L=/home/deck/dualbootm4-logs/directo; MODO=${1:-2560x1440@120}
+U=$HOME/dualbootm4-tareas/t06/usb4; L=$HOME/dualbootm4-logs/directo; MODO=${1:-2560x1440@120}
 echo "$MODO" > $U/hdmi-modo.txt
 ip_win() { for n in 12 35 34 33 30 $(seq 2 80); do timeout 1 bash -c "echo > /dev/tcp/<RED-LOCAL>.$n/22" 2>/dev/null || continue
   [ "$(timeout 10 ssh -n -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostName=<RED-LOCAL>.$n dbm-windows hostname 2>/dev/null | tr -d '\r')" = J773G-WIN ] && { echo <RED-LOCAL>.$n; return; }; done; }

@@ -2,7 +2,7 @@
 # DualBootM4 · un ciclo de GPU: arranque con GFX encendido (env gpu-d6 + gpu-power.armar) y vuelta al env de audio
 # en cuanto el lanzador NUEVO (por nombre, que es la marca de tiempo) haya encendido GFX. Imprime la sesión.
 set -u
-U=/home/deck/dualbootm4-tareas/t06/usb4; L=/home/deck/dualbootm4-logs/directo
+U=$HOME/dualbootm4-tareas/t06/usb4; L=$HOME/dualbootm4-logs/directo
 last() { ls -d $L/*-usb4-m6 | sort | tail -1; }
 P=$(basename "$(last)")
 cp $U/windows-siempre.env.gpu-d6-20261218 $U/windows-siempre.env && : > $U/gpu-power.armar
