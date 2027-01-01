@@ -1,6 +1,6 @@
-# De dónde salen los dos binarios de aura
+# De dónde salen los binarios de aura
 
-Los dos son [aura](https://github.com/aurora-silicon/aura), GPL-2.0-only con partes MIT de m1n1, sobre su commit público
+Los dos primeros son [aura](https://github.com/aurora-silicon/aura), GPL-2.0-only con partes MIT de m1n1, sobre su commit público
 `3cc7ee1979009efa6c91c08b889b7c3a8cab3f3a`. Compilados con clang 23.1.7 (Homebrew), rustc 1.98.1 y el destino
 `aarch64-unknown-none-softfloat`.
 
@@ -26,3 +26,10 @@ make $V build-cfg && make -j8 $V          # build/aura.bin
 
 Recompilado el 24-dic-2026. En el Mac real se ha usado una compilación anterior de este mismo trabajo (del 10-dic); esta,
 con el código que se publica aquí, pasa las pruebas de aura para el M4 pero **todavía no ha arrancado en un Mac real**.
+
+## `sin-portatil/aura.bin.xz` y `sin-portatil/mu.fd.xz`
+
+Aura es `aurora-silicon/aura` @ `0eee4ebf6` más `aura-sin-portatil.patch`, que está aquí y en `sin-portatil/` del repositorio
+con las instrucciones para compilarlo. Es la imagen que arrancó sin portátil el 31-dic-2026; solo cambia el nombre de la
+carpeta personal en nueve rutas de depuración. La app le añade al final sus opciones. El UEFI es `MACMINI2024_EFI-m7b`, el
+mismo de las betas anteriores; sus fuentes están en `mu/` y `fuentes/`.

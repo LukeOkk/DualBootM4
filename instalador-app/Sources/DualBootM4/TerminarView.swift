@@ -4,11 +4,11 @@ struct TerminarView: View {
     @ObservedObject var modelo: Modelo
 
     private let pasos = [
-        "Guarda el perfil y cópialo al portátil con Linux.",
+        "Pon el SSD en el puerto Thunderbolt 1 (míralo en Información del Sistema). El perfil solo hace falta con un portátil Linux.",
         "Pulsa Apagar y espera 15 segundos. No uses Reiniciar.",
         "Mantén pulsado el botón de encendido hasta que ponga «Cargando opciones de arranque».",
         "Elige AuraJ773G y pulsa Continuar. En la ventana que se abre, escribe ENROLAR y pon tu usuario y tu contraseña del Mac.",
-        "Cuando diga LISTO, apaga. Conecta el portátil por USB y enciende normal: él arranca Windows."
+        "Cuando diga LISTO, apaga y enciende normal: con 16 GB de memoria, Windows arranca solo. Con otra memoria, conecta antes el portátil."
     ]
 
     var body: some View {
@@ -19,7 +19,7 @@ struct TerminarView: View {
                     .tracking(-0.45)
                     .accessibilityAddTraits(.isHeader)
                 Text(modelo.teniaArranque
-                     ? "Windows ya está en el disco. Si ya autorizaste AuraJ773G, basta con actualizar el perfil del portátil."
+                     ? "Windows ya está en el disco. Si ya autorizaste AuraJ773G, basta con apagar y encender."
                      : "Windows ya está en el disco. Para autorizar el arranque hay que apagar el Mac y entrar en las opciones de arranque.")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
@@ -48,7 +48,7 @@ struct TerminarView: View {
 
             if modelo.teniaArranque {
                 Aviso(icono: "info.circle.fill", titulo: "¿Ya habías escrito ENROLAR en este Mac?",
-                      detalle: "Entonces sáltate los pasos 3 y 4: apaga, conecta el portátil y enciende.", color: Tema.acento)
+                      detalle: "Entonces sáltate los pasos 3 y 4: apaga y enciende.", color: Tema.acento)
             }
             Aviso(icono: "arrow.uturn.backward", titulo: "Para volver a macOS",
                   detalle: "Mantén pulsado el botón de encendido y elige Macintosh HD.", color: .secondary)

@@ -43,7 +43,7 @@ struct RevisarView: View {
                       : "No se puede deshacer. Contenido actual: \(modelo.discoSeleccionado?.contenido ?? "desconocido").")
             Aviso(icono: "power", titulo: "Cambia el arranque de este Mac",
                   detalle: (modelo.estado.arranque.instalado ? "" : "macOS cede 17 GB. ")
-                      + "Al encender, el Mac esperará al portátil Linux. Para entrar en macOS: mantén pulsado el botón de encendido y elige Macintosh HD.",
+                      + "Al encender, el Mac iniciará Windows (o esperará al portátil, si no tiene 16 GB de memoria). Para entrar en macOS: mantén pulsado el botón de encendido y elige Macintosh HD.",
                   color: Tema.acento)
             Text("Son unos 15 minutos\(modelo.estado.arranque.instalado ? "" : ", más una descarga de 3 GB"). «Probar sin instalar» comprueba el acceso a los discos sin modificar las particiones.")
                 .font(.system(size: 11))

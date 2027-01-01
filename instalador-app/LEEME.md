@@ -3,17 +3,20 @@
 App de macOS que instala Windows 11 ARM64 en un SSD externo para arrancarlo de forma nativa en un Mac mini M4. Eliges la
 ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, pone los drivers y añade el arranque.
 
-> **Beta para quien sabe recuperar su Mac.** Se ha confirmado un arranque nativo de esta versión en un Mac mini M4.
-> La instalación completa desde cero se ha verificado sobre imágenes de disco. Falta reproducirla en un SSD físico.
+> **Beta para quien sabe recuperar su Mac.** Desde la beta 5, Windows arranca **sin portátil** en un Mac mini M4 de 16 GB.
+> Ese arranque se ha confirmado una sola vez, en una sesión de alrededor de un minuto. La instalación completa desde cero se
+> verificó sobre imágenes de disco con la beta 4; falta reproducirla en un SSD físico. No hay más desarrollo previsto.
 > Lee «Qué está probado» y guarda una copia de tus archivos antes de instalar.
 
 ## Qué necesitas
 
 - Mac mini M4 (Mac16,10). Con cualquier otro modelo, la app se niega.
 - Un SSD NVMe en una caja **Thunderbolt o USB4**. **Se borra entero.** Los discos USB normales no valen.
-- **Un anfitrión Linux conectado por USB en cada arranque.** El anfitrión proporciona el túnel USB4/Thunderbolt al SSD
-  externo y comunica a Windows el estado de alimentación de la GPU. Esa parte se prepara aparte. Lee
-  [El portátil](#el-portátil) antes de borrar un SSD. La GPU no requiere el perfil UEFI de HDMI nativo.
+- **16 GB de memoria y el SSD en el receptáculo Thunderbolt 1** para arrancar sin portátil. El número se ve en Información
+  del Sistema, Thunderbolt/USB4. Así hay escritorio a 1080p, disco, teclado y ratón, pero **no hay red interna, Wi-Fi,
+  Bluetooth, sonido, HDMI nativo ni 3D**.
+- **Un portátil con Linux conectado por USB en cada arranque** si quieres todo eso, o si tu Mac tiene otra cantidad de
+  memoria. Se prepara aparte: lee [El portátil](#el-portátil) antes de borrar un SSD.
 - La ISO de Windows 11 ARM64, **build 26300.9457**, que consigues tú. Probada en español de México, edición Pro.
 - 45 GB libres en el disco interno mientras instala. Después quedan ocupados 17 GB para el arranque.
 - Homebrew con `qemu`, `wimlib` y `mtools`, y Python (`xcode-select --install`). La app te dice qué falta.
@@ -35,7 +38,17 @@ ISO y el disco, y la app hace el resto: prepara Windows, borra el SSD, instala, 
 8. Queda un paso que Apple solo permite con el Mac apagado. La app te lo enseña al terminar:
    apaga (no reinicies), mantén pulsado el botón de encendido, elige **AuraJ773G**, escribe `ENROLAR` y pon tu usuario y tu
    contraseña del Mac.
-9. Copia al portátil el perfil que te da la app. Con el portátil conectado, enciende el Mac: él arranca Windows.
+9. Apaga y enciende normal. Con 16 GB, Windows arranca solo. Si vas a usar el portátil, copia en él el perfil que te da la
+   app, ejecuta la orden `con-portatil` y conéctalo antes de encender.
+
+¿Ya tienes Windows instalado con una beta anterior? No lo reinstales. Con el SSD conectado, en Terminal (que necesita Acceso
+total al disco):
+
+```sh
+M=/Applications/DualBootM4.app/Contents/Resources/motor/motor.py
+sudo /usr/bin/python3 -I "$M" sin-portatil     # Aura arranca Windows sola
+sudo /usr/bin/python3 -I "$M" con-portatil     # vuelve a esperar al portátil
+```
 
 Si un paso falla, **Reintentar** sigue desde ahí sin repetir lo que ya está hecho.
 
@@ -78,12 +91,14 @@ Cómo se usa cada cosa, el refresco dinámico, los fallos conocidos y cómo quit
 - **SSD externo:** se borra y queda con Windows.
 - **Disco interno:** tu volumen de macOS se encoge 17 GB y aparecen dos volúmenes, `AuraJ773G` y `J773GESP`. macOS y tus
   archivos no se tocan.
-- **Disco de arranque:** pasa a ser `AuraJ773G`. Si enciendes el Mac sin el anfitrión Linux conectado, se queda esperándolo.
+- **Disco de arranque:** pasa a ser `AuraJ773G`. Al encender, el Mac inicia Windows. Con una memoria distinta
+  de 16 GB, o tras `con-portatil`, espera al portátil.
 - **Seguridad:** al enrolar, solo el volumen `AuraJ773G` baja a seguridad permisiva. macOS sigue con la suya.
 
 ## El portátil
 
-La app deja Windows en el SSD y el arranque en el Mac. Lo que enciende el túnel al SSD y lanza Windows son los guiones de
+Solo hace falta para la red interna, el Wi-Fi, el Bluetooth, el sonido, el HDMI nativo y la gráfica, o con otra cantidad de
+memoria. En ese modo, lo que enciende el túnel al SSD y lanza Windows son los guiones de
 `scripts/usb4/` del repositorio. Incluyen rutas locales que hay que adaptar al anfitrión Linux. Hace falta:
 
 1. El firmware: `xz -dk binarios/MACMINI2024_EFI-m7b.fd.xz`. En el perfil que te da la app, pon su ruta completa en
@@ -98,13 +113,14 @@ Ese es el perfil básico: escritorio con la imagen del arranque y red por cable.
 - **Wi-Fi y Bluetooth:** el UEFI `m7w` y lo que dice `windows-siempre.env.ejemplo`.
 - **Gráfica:** beta 4 incluye la GPU G16G experimental con Direct3D 11 y 12, confirmada en uso en un Mac mini M4.
   No requiere el perfil UEFI de HDMI nativo. El servicio del anfitrión informa a Windows del estado de alimentación
-  antes de activarla. El anfitrión Linux sigue siendo necesario para el túnel USB4/Thunderbolt del SSD.
+  antes de activarla, así que la gráfica no funciona en el arranque sin portátil.
 - **Pantalla HDMI nativa:** el UEFI `hdmi-adopt`, el cargador `aura-hdmi-adopt.bin` y lo que indica
   `windows-siempre.env.hdmi-con-reserva-gpu.ejemplo`. Este perfil es para la salida de pantalla, no para habilitar la GPU.
 - **Sonido por HDMI:** un UEFI que anuncie el dispositivo `NTAS0013`. Ninguno de los publicados lo hace todavía.
 
 > El arranque nativo con beta 4 está confirmado. La salida HDMI nativa y el sonido HDMI tienen requisitos UEFI propios.
-> La GPU no depende del perfil HDMI nativo. En esta versión, el anfitrión comunica el estado de energía y mantiene el túnel USB4.
+> La GPU no depende del perfil HDMI nativo. Hay un perfil sin portátil que enciende la GPU desde Aura, en `sin-portatil/` del
+> repositorio, pero nunca ha arrancado en un Mac y la app no lo instala.
 
 ## Quitarlo
 
@@ -122,13 +138,16 @@ volúmenes. El SSD externo no lo toca.
 
 | Parte | Estado |
 |---|---|
-| Instalación completa sobre discos de imagen: Windows, los nueve drivers, tareas, arranque y perfil | Probada con esta versión; Windows arranca y se apaga bien en una máquina virtual |
+| Instalación completa sobre discos de imagen: Windows, los nueve drivers, tareas, arranque y perfil | Probada con la beta 4; Windows arranca y se apaga bien en una máquina virtual |
 | Los guiones que reparten los discos, instalan Windows y crean el arranque | Usados el 24-dic-2026 en un Mac y un SSD reales, lanzados a mano; la app lleva una versión adaptada para valer con cualquier SSD |
 | Los drivers en un Mac mini M4 | En uso el 31-dic-2026 en un Windows puesto a mano, con la parte del portátil más nueva; falta validar por separado el Wi-Fi 0.151.2.0 y el sonido 0.2.14.102 |
 | La primera vez de la pantalla nativa y las tareas, en un Windows recién instalado | Las tareas se crean bien en la máquina virtual; en un Mac real, **sin probar** |
 | «Probar sin instalar» en un Mac mini M4 con un SSD real | Probada el 24-dic-2026 con la beta 3 |
 | Instalación completa desde cero con la app en un SSD físico | Pendiente de reproducir. Empieza por «Probar sin instalar» |
-| Arranque nativo con la beta 4 | Confirmado en un Mac mini M4 |
+| Arranque con portátil | Confirmado en un Mac mini M4 con la beta 4 |
+| Arranque sin portátil | Confirmado una vez el 31-dic-2026, alrededor de un minuto, con el mismo cargador puesto a mano. Más de una hora: **sin probar** |
+| Apagar Windows apaga el Mac, sin portátil | **Sin probar.** Si falla, el Mac se reinicia |
+| `sin-portatil` y `con-portatil` | Probadas en una partición de imagen; en un Mac real, **sin probar** |
 | Otro Mac, otro SSD u otra ISO | **Sin probar** |
 
 ## Límites que conviene saber
@@ -155,6 +174,7 @@ archivos de Windows ni de Apple.
 
 El código está en `instalador-app/` del repositorio. Con Xcode, `bash construir.sh` compila la app y `swift test` prueba el
 recorrido con un motor simulado. Para incluir el ZIP de la GPU al compilar, indica su ruta en `DBM_GPU_ZIP`.
-`python3 -IB Tests/prueba_discos.py` comprueba la detección y los permisos con discos simulados.
+`python3 -IB Tests/prueba_discos.py` comprueba la detección y los permisos con discos simulados, y
+`python3 -IB Tests/prueba_sin_portatil.py`, el arranque sin portátil en una partición de imagen.
 Las licencias están en `licencias/LEEME.md` y el origen exacto
 de los binarios del cargador, en `fuentes/ORIGEN.md`. Proyecto independiente, sin relación con Apple ni con Microsoft.

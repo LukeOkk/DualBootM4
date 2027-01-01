@@ -1,13 +1,13 @@
 # DualBootM4: Windows 11 ARM64 en un Mac mini M4
 
-> **Estado (31-dic-2026).** Windows 11 arranca y funciona en un Mac mini M4 con disco, red, Wi-Fi, Bluetooth, sonido, HDMI
-> nativo y GPU acelerada con Direct3D 11 y 12. La GPU G16G está en fase experimental y se confirmó en uso nativo.
-> La GPU no necesita el perfil UEFI de HDMI nativo. En esta versión, el anfitrión Linux sigue conectado por USB para el
-> túnel del SSD y para informar a Windows del estado de alimentación de la GPU.
+> **Estado (31-dic-2026).** Windows 11 arranca en un Mac mini M4 de 16 GB **sin portátil**: Aura abre el túnel al SSD y lo
+> lanza sola. Confirmado una vez, en una sesión de alrededor de un minuto. Así hay escritorio a 1080p, disco, teclado y ratón.
+> Red interna, Wi-Fi, Bluetooth, sonido, HDMI nativo y la GPU con Direct3D 11 y 12 funcionan solo con un portátil Linux
+> conectado por USB.
 >
-> **Instalador:** [`DualBootM4.app`, beta 4](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.4-instalador-app), con todos los drivers.
-> La GPU funciona con la configuración UEFI del arranque beta 4. No requiere un perfil HDMI especial. El anfitrión Linux
-> sigue conectado por USB para dar acceso al SSD externo durante el arranque de Windows.
+> **Instalador:** [`DualBootM4.app`, beta 5](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.5-instalador-app), con todos los drivers.
+>
+> **El proyecto queda como está:** no hay más desarrollo ni pruebas previstas. Lo que no llegó a comprobarse está marcado.
 
 Avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Mac16,10), arrancado con la pila aurora-silicon:
 
@@ -15,24 +15,24 @@ Avance del proyecto: Windows 11 Pro ARM64 corriendo nativo en un Mac mini M4 (Ma
 - **Mu**: el UEFI.
 - **Glass**: drivers y HAL de Windows.
 
-Un portátil Linux conectado por USB hace de anfitrión: carga aura y Mu en el Mac y vigila la sesión.
+Hay dos formas de arrancar: Aura sola, desde la partición EFI interna ([`sin-portatil/`](sin-portatil/LEEME.md)), o con un
+portátil Linux conectado por USB que carga aura y Mu en el Mac y enciende el resto del hardware.
 
 Los identificadores locales de discos, IP y número de serie se sustituyeron por marcadores (`<UUID-ESP>`, `<UUID-J773GESP>`,
 `<UUID-WINDOWS-DATOS>`, `<IP-DEL-PORTATIL>`, `<SERIE-MAC>`).
 Para usar los perfiles y guiones hay que volver a poner los valores reales del equipo.
 
-## Instalador de Windows (app, beta 4, 31-dic-2026)
+## Instalador de Windows (app, beta 5, 31-dic-2026)
 
 `instalador-app/` es una app de macOS como la del instalador oficial de Aurora Linux, pero para Windows: eliges la ISO y un
 SSD externo, y ella prepara Windows, borra el SSD, instala, pone los nueve drivers y añade el arranque a este Mac. Descarga en
-la [publicación v0.2.0-beta.4](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.4-instalador-app); guía, requisitos y límites en
+la [publicación v0.2.0-beta.5](https://github.com/LukeOkk/DualBootM4/releases/tag/v0.2.0-beta.5-instalador-app); guía, requisitos y límites en
 [`instalador-app/LEEME.md`](instalador-app/LEEME.md).
 
-**Se ha confirmado un arranque nativo con esta versión en un Mac mini M4.** La instalación completa desde cero con
-la app se ha verificado en imágenes de disco. Falta reproducir ese recorrido completo en otro SSD físico.
-Cada arranque requiere un anfitrión Linux conectado por USB para el túnel USB4/Thunderbolt del SSD. La GPU consulta además
-el estado de alimentación a ese anfitrión, pero no depende del perfil HDMI nativo. «Probar sin instalar» comprueba el acceso a los discos sin
-modificar sus particiones.
+**Con 16 GB de memoria, la app deja el Mac listo para arrancar Windows sin portátil.** Si ya tienes Windows, las órdenes
+`sin-portatil` y `con-portatil` del motor cambian de un arranque al otro sin reinstalar. La instalación completa desde cero se
+verificó en imágenes de disco con la beta 4; falta reproducirla en otro SSD físico. «Probar sin instalar» comprueba el acceso a
+los discos sin modificar sus particiones.
 
 ## Instalador de solo los drivers (beta 4, 31-dic-2026)
 
@@ -58,13 +58,14 @@ Qué hace cada driver, la primera vez, los fallos conocidos y cómo quitarlos:
 | Wi-Fi (BCM4388 C2 «sakhalin») | ✅ Funciona con `perfil-m7w2.json` (firmware arrancado, adaptador creado, escaneo). Puerto 0 + NWH2 en la política `guest-top` (aura 0005), DRT0 en Mu m7w (0007), Glass 0006. El firmware de Apple sale del IPSW y nunca entra en este repo |
 | GPU interna (G16G) | 🧪 Direct3D 11 y 12 acelerados para programas ARM64 y x64 de una lista ([driver 0.2.2.41](../../releases/tag/v0.2.2.41-gpu)). Sin Vulkan, OpenGL ni programas de 32 bits. Final Fantasy XVI dibuja objetos en negro y DaVinci Resolve no abre |
 | Bluetooth y audio internos | 🧪 En uso: Bluetooth, auriculares, micrófono y altavoz interno (este, probado en un solo Mac). Fuentes de versiones anteriores en `glass/ramas/` |
-| Arranque sin el portátil | ❌ No hecho. El anfitrión Linux sigue haciendo falta para arrancar: monta el túnel al SSD, aplica los parches de arranque, atiende el filtro del PCIe y alimenta el vigilante. Habría que pasar todo eso a aura (Stage 2 compilado pero no instalado) |
+| Arranque sin el portátil | 🧪 Arrancó una vez el 31-dic, alrededor de un minuto. Solo disco, pantalla básica, teclado y ratón. Falta una sesión larga. Hay otro perfil con GPU, HDMI nativo y sonido que nunca ha arrancado: [`sin-portatil/`](sin-portatil/LEEME.md) |
 
 ## Estructura
 
 | Ruta | Contenido |
 |---|---|
 | `instalador-app/` | App de macOS que instala Windows en un SSD externo (SwiftUI + motor en Python), con sus pruebas y licencias. |
+| `sin-portatil/` | Arranque con Aura sola: parches, herramientas, estado y lo que falta. |
 | `instalador-windows/` | Instalador de solo los drivers, para un Windows que ya está en el SSD. |
 | `aura/aura-j773g.patch` | Todos los cambios a aura contra `aurora-silicon/aura` @ `0eee4ebf6`, incluidos los archivos nuevos `src/j773g_usb4.c` y `src/j773g_usb4.h`. Se aplica con `patch -p1`. |
 | `aura/000N-*.patch` | Los mismos cambios por pasos: HDMI, MSI del túnel USB4 y PatchGuard. `0004-proxyclient-ethernet-m7e.patch`: proxyclient del runner → el de la Ethernet (ganchos de stage 2 atendidos en modo Windows, DART `identity-u4`, registro de la identidad del endpoint). |
@@ -127,11 +128,11 @@ Todo está saneado: sin usuario de Windows, huella de certificado, UUID de disco
 - `scripts/windows-completo/`: todos los scripts y programas de prueba del lado de Windows, tal como se usaron.
 - `scripts/windows/instalar-gpu.ps1`: instalador del paquete de GPU (firma local con certificado de prueba propio).
 
-## Qué queda por hacer
+## Qué quedó sin hacer
 
 1. **Publicar la parte del portátil del 31-dic** (cargador, UEFI con el dispositivo del sonido HDMI y lanzador) y las fuentes
    de estas versiones de los drivers.
-2. **Arranque autónomo**, sin el portátil.
+2. **Arranque sin portátil**: una sesión de más de una hora, el perfil completo en un Mac y la red, el Wi-Fi y el Bluetooth en Aura.
 3. **Reproducir una instalación desde cero con la app en un SSD físico** y validar por separado Wi-Fi 0.151.2.0 y audio 0.2.14.102.
 4. **GPU**: Vulkan, los objetos en negro de Final Fantasy XVI, DaVinci Resolve y los programas de 32 bits.
 5. **Arranque nativo después del 6 de enero de 2027**, cuando vence el certificado de prueba de la extensión HAL.

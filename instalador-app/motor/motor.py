@@ -12,14 +12,14 @@
 cuenta de la persona. El disco externo se nombra por su número de serie, nunca por /dev/diskN. Cada fase hecha se apunta en la
 carpeta de trabajo: si algo falla, lanzarlo otra vez con el mismo plan sigue donde se quedó.
 """
-import argparse, ctypes, datetime, hashlib, json, math, os, pathlib, plistlib, pwd, queue, re, shutil, signal, stat, struct
-import subprocess, sys, threading, time, urllib.request, zipfile, zlib
+import argparse, ctypes, datetime, hashlib, json, lzma, math, os, pathlib, plistlib, pwd, queue, re, shutil, signal, stat, struct
+import subprocess, sys, tempfile, threading, time, urllib.request, uuid, zipfile, zlib
 
 AQUI = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(AQUI), str(AQUI / "windows")]
 
-VERSION = "0.2.0-beta.4"
+VERSION = "0.2.0-beta.5"
 MODELO, BUILD = "Mac16,10", "26300.9457"
 ETIQUETA, ESP = "AuraJ773G", "J773GESP"
 BREW = pathlib.Path("/opt/homebrew/bin")
@@ -448,6 +448,114 @@ def paso_descargar(plan):
 
 # ---------------------------------------------------------------------------------------------- el director
 
+# ---- arranque sin portátil
+# Aura arranca Windows sola desde la partición EFI interna. Solo vale con 16 GB: es la memoria para la que están puestas las
+# direcciones. Con otra memoria, el Mac espera al portátil como hasta la beta 4.
+SOLO = AQUI / "piezas/sin-portatil"
+SOLO_SUMAS = {"aura": "a1bffc2fb9bf602064d6757aa721c7dae6f310544f78adb74f92dfb7c3d60c2c", "mu": "47388d2de6c8b1d4c5470a3ea3391e3ec1496236fa0e120a0070d23f3f75439e"}
+SEGUNDA, SEGUNDA_PORTATIL = "aurora/j773g/stage2.bin", "aurora/j773g/stage2-portatil.bin"
+SOLO_MU, SOLO_CFG, SOLO_ACTA = "aurora/j773g/dbmmu.fd", "EFI/Aurora/winboot.cfg", "EFI/Aurora/logs/attempt-0001-pre.log"
+
+
+def vale_sin_portatil():
+    return salida("/usr/sbin/sysctl", "-n", "hw.memsize").strip() == b"17179869184"
+
+
+def archivos_sin_portatil(interna, externa):
+    """Lo que va en J773GESP: Aura con sus opciones, el UEFI y el disco de Windows. La clave es la ruta."""
+    interna, externa = (str(uuid.UUID(x)) for x in (interna, externa))
+    if interna == externa:
+        raise Fallo("Se confundieron las particiones EFI")
+    aura, mu = (lzma.decompress((SOLO / n).read_bytes()) for n in ("aura.bin.xz", "mu.fd.xz"))
+    if [hashlib.sha256(x).hexdigest() for x in (aura, mu)] != [SOLO_SUMAS["aura"], SOLO_SUMAS["mu"]] \
+            or aura[0x808:0x810] != b"AURALOAD" or int.from_bytes(aura[0x818:0x820], "little") != len(aura):
+        raise Fallo("El cargador que trae la app está dañado", "Vuelve a descargar la app.", False)
+    opciones = ("display=1920x1080@60\nusb4=rear1\ntypec=usb2\nsystem_off=poweroff\nwinmu=%s;%s\n" % (interna, SOLO_MU)).encode()
+    cfg = ("windows-esp=%s\nwindows-esp-wait-ms=30000\ninternal-ssd=hidden\nusb-rear=typec\nhub-flash-oe=high\n"
+           "hub-wait-ms=5000\nusb3-front=report\n" % externa).encode()
+    # Aura rellena el acta al acabar la sesión, si sigue armada: es lo que queda para entender un fallo.
+    acta = b"AURA-END-RECORD armed attempt=0001\n".ljust(2 << 20, b"\n")
+    return {SOLO_MU: mu, SOLO_CFG: cfg, SOLO_ACTA: acta, SEGUNDA: aura + opciones}
+
+
+def escribe(ruta, datos):
+    """Copia al lado, comprueba y cambia de nombre: un corte deja el archivo de antes."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    nuevo = ruta.with_name("dbm-nuevo.tmp")
+    try:
+        with open(nuevo, "wb") as f:
+            f.write(datos)
+            f.flush()
+            os.fsync(f.fileno())
+        if nuevo.read_bytes() != datos:
+            raise Fallo("La copia del cargador no se relee bien", ruta.name)
+        os.replace(nuevo, ruta)
+    finally:
+        if nuevo.exists():
+            nuevo.unlink()
+
+
+def pon_sin_portatil(punto, interna, externa):
+    punto = pathlib.Path(punto)
+    segunda, marca = punto / SEGUNDA, punto / "aura-try"
+    if not segunda.is_file():
+        raise Fallo("No encuentro el cargador en la partición EFI", SEGUNDA)
+    if any((punto / n).exists() for n in ("aura-proxy", "EFI/Aurora/aura.cfg")) or (marca.exists() and not marca.read_bytes().startswith(b"spent\n")):
+        raise Fallo("La partición EFI tiene una configuración anterior de Aura", "No la cambio.", False)
+    archivos = archivos_sin_portatil(interna, externa)
+    antes = segunda.read_bytes()
+    if b"\nwinmu=" not in antes[-4096:] and not (punto / SEGUNDA_PORTATIL).exists():
+        escribe(punto / SEGUNDA_PORTATIL, antes)
+    for n, datos in archivos.items():                                        # la segunda etapa va la última
+        escribe(punto / n, datos)
+    os.sync()
+
+
+def quita_sin_portatil(punto):
+    punto = pathlib.Path(punto)
+    if not (punto / SEGUNDA_PORTATIL).is_file():
+        raise Fallo("No hay un cargador anterior que devolver")
+    escribe(punto / SEGUNDA, (punto / SEGUNDA_PORTATIL).read_bytes())
+    os.sync()
+
+
+def cambia_portatil(con):
+    """Órdenes «sin-portatil» y «con-portatil», para un Windows de este proyecto que ya está instalado."""
+    if os.geteuid() != 0:
+        raise SystemExit("Ejecútalo con sudo.")
+    try:
+        a = arranque_actual()
+        if a["ambiguo"] or not a["volumen"] or not a["esp"]:
+            raise Fallo("No encuentro el arranque en el disco interno")
+        interna = info(a["esp"])
+        if interna.get("VolumeName") != ESP or interna.get("Content") != "EFI" or not interna.get("Internal"):
+            raise Fallo("La partición EFI no es la esperada")
+        externa = None
+        if not con:
+            if salida("/usr/sbin/sysctl", "-n", "hw.model").decode().strip() != MODELO or not vale_sin_portatil():
+                raise Fallo("El arranque sin portátil solo vale en un Mac mini M4 con 16 GB de memoria")
+            todas = [info(p["DeviceIdentifier"]) for d in plist(DU, "list", "-plist", "external", "physical").get("AllDisksAndPartitions", [])
+                     for p in d.get("Partitions", []) if p.get("Content") == "EFI" and p.get("VolumeName") == "J773GWINESP"]
+            if len(todas) != 1 or todas[0].get("BusProtocol") != "PCI-Express":
+                raise Fallo("Conecta por Thunderbolt o USB4 el disco con Windows, y solo ese")
+            externa = todas[0]["DiskUUID"]
+        montada = interna.get("MountPoint")
+        punto = montada or tempfile.mkdtemp(prefix="dualbootm4-efi-")
+        if not montada and subprocess.run([DU, "mount", "nobrowse", "-mountPoint", punto, interna["DeviceIdentifier"]], capture_output=True).returncode:
+            os.rmdir(punto)
+            raise Fallo("No pude montar la partición EFI")
+        try:
+            quita_sin_portatil(punto) if con else pon_sin_portatil(punto, interna["DiskUUID"], externa)
+        finally:
+            if not montada:
+                subprocess.run([DU, "unmount", interna["DeviceIdentifier"]], capture_output=True)
+                if os.path.isdir(punto) and not os.path.ismount(punto):
+                    os.rmdir(punto)
+    except Fallo as f:
+        raise SystemExit("%s. %s" % (f.titulo, f.detalle))
+    print("Hecho. En el próximo arranque de AuraJ773G el Mac %s." % ("espera al portátil" if con else "inicia Windows solo"))
+
+
 class Paralela(threading.Thread):
     """Una orden que corre mientras el director hace otra cosa; guarda su último progreso y su fallo."""
     def __init__(self, director, cmd):
@@ -779,7 +887,13 @@ class Director:
             if a["ambiguo"]:
                 raise Fallo("No pude identificar el arranque del disco interno")
             if a["volumen"] and a["esp"]:
-                return "omitida"
+                if not vale_sin_portatil():
+                    return "omitida"
+                self.progreso("arranque", None, "Apuntando el arranque a este disco")
+                esp = info(a["esp"])
+                pon_sin_portatil(self.monta_volumen(esp["DiskUUID"]), esp["DiskUUID"], self.esp_externa())
+                subprocess.run([DU, "unmount", esp["DeviceIdentifier"]], capture_output=True)
+                return None
             if a["volumen"] or a["esp"]:
                 raise Fallo("Hay un arranque a medias en el disco interno", "Quítalo con «motor.py deshacer», como explica la guía, y reintenta.")
         prueba = ["--test-image", self.prueba["interno"], "--admin-list", self.prueba["duenos"], "--stub-label", self.prueba["etiqueta"]] \
@@ -856,6 +970,8 @@ class Director:
         for s, n in lineas:
             if suma(punto / n.lstrip("*").strip()) != s:
                 raise Fallo("La copia del cargador no se relee bien", n)
+        if vale_sin_portatil():
+            pon_sin_portatil(punto, uuid, self.esp_externa())
         subprocess.run([DU, "unmount", i["DeviceIdentifier"]], capture_output=True)
 
     def terminar(self):
@@ -960,15 +1076,18 @@ class Director:
                 return "macOS aceptó la contraseña, pero el arranque no cambió."
         return None
 
+    def esp_externa(self):
+        reparto = dict(x.split("=", 1) for x in pathlib.Path(self.datos["reparto"]).read_text().split() if "=" in x)
+        return reparto["CORSAIR_ESP_PARTUUID"]
+
     def perfil(self):
         """El perfil para el portátil Linux, con los identificadores de este disco y de este Mac."""
         p = json.loads((AQUI / "piezas/perfil-portatil.json").read_text())
-        reparto = dict(x.split("=", 1) for x in pathlib.Path(self.datos["reparto"]).read_text().split() if "=" in x)
         if self.datos.get("interno"):
             esp = json.loads((pathlib.Path(self.datos["interno"]) / "state.json").read_text())["esp_partuuid"]
         else:
             esp = info(arranque_actual()["esp"])["DiskUUID"]
-        texto = json.dumps(p, indent=1).replace("<UUID-J773GESP>", esp.lower()).replace("<UUID-ESP-CORSAIR>", reparto["CORSAIR_ESP_PARTUUID"].lower())
+        texto = json.dumps(p, indent=1).replace("<UUID-J773GESP>", esp.lower()).replace("<UUID-ESP-CORSAIR>", self.esp_externa().lower())
         ruta = self.t / "DualBootM4-perfil-portatil.json"
         ruta.write_text(texto + "\n")
         return ruta
@@ -1168,7 +1287,7 @@ def deshacer():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("orden", choices=("estado", "iso", "instalar", "deshacer", "_preparar", "_descargar", "_montar"))
+    p.add_argument("orden", choices=("estado", "iso", "instalar", "deshacer", "sin-portatil", "con-portatil", "_preparar", "_descargar", "_montar"))
     p.add_argument("--archivo", type=pathlib.Path)
     p.add_argument("--plan", type=pathlib.Path)
     p.add_argument("--simular", action="store_true")
@@ -1181,6 +1300,8 @@ def main():
                          if a.simular else iso(a.archivo), ensure_ascii=False))
     elif a.orden == "deshacer":
         deshacer()
+    elif a.orden in ("sin-portatil", "con-portatil"):
+        cambia_portatil(a.orden == "con-portatil")
     elif a.orden == "instalar":
         if a.simular:
             simular(a.plan, a.ensayo)
