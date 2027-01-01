@@ -131,7 +131,7 @@ Todo está saneado: sin usuario de Windows, huella de certificado, UUID de disco
 ## Qué quedó sin hacer
 
 1. **Publicar la parte del portátil del 31-dic** (cargador, UEFI con el dispositivo del sonido HDMI y lanzador) y las fuentes
-   de estas versiones de los drivers.
+   del driver de GPU 0.2.2.41. Las de los binarios compilados en Windows están en `fuentes/fuentes-windows-31dic.tar.xz`.
 2. **Arranque sin portátil**: una sesión de más de una hora, el perfil completo en un Mac y la red, el Wi-Fi y el Bluetooth en Aura.
 3. **Reproducir una instalación desde cero con la app en un SSD físico** y validar por separado Wi-Fi 0.151.2.0 y audio 0.2.14.102.
 4. **GPU**: Vulkan, los objetos en negro de Final Fantasy XVI, DaVinci Resolve y los programas de 32 bits.

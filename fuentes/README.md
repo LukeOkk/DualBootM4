@@ -22,3 +22,7 @@ cd aura && patch -p1 < ../aura/aura-j773g.patch
 
 Mu se reconstruye igual, con `mu-ef3748b5e.tar.gz` y `mu/mu-j773g.patch`; después hay que clonar los submódulos en
 los commits que da `mu-submodulos.txt`.
+
+`fuentes-windows-31dic.tar.xz`: las de los binarios que se compilaron en Windows para la beta 4 (pantalla indirecta 0.1.53.0,
+sonido interno 0.2.14.101, sonido HDMI 0.1.3.2, los parches de Mesa de Direct3D 11 y 12 y los programas auxiliares). Su
+`LEEME.md` dice de qué base sale cada una y con qué se compiló.
